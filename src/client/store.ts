@@ -1,29 +1,32 @@
 import { create } from 'zustand';
-import type { ChatMessage, GameResult, LobbyState, Snapshot, StartInfo } from '../shared/protocol';
-import { loadProgress, saveProgress, type Progress } from './progress';
+import type { ChatMessage, EndResult, GameEvent, Hat, LobbyState, StartInfo, View } from '../shared/protocol';
 
-export type Screen = 'menu' | 'missions' | 'join' | 'lobby' | 'game' | 'settings' | 'classement' | 'succes' | 'aide';
+export type Screen = 'menu' | 'join' | 'lobby' | 'game' | 'aide';
 
-export interface Settings {
+export interface Prefs {
   name: string;
+  color: number;
+  hat: Hat;
   volume: number;
-  showNames: boolean;
   serverUrl: string;
-  seenHelp: boolean;
 }
-
+export interface Near {
+  use: { kind: 'task' | 'bell' | 'vent' | 'fix'; id: number | string; label: string } | null;
+  report: string | null;
+  kill: string | null;
+  sniff: string | null;
+}
 export interface Toast {
   id: number;
   text: string;
-  level: 'info' | 'bon' | 'alerte' | 'drole';
   at: number;
 }
 
-const SETTINGS_KEY = 'crisis-command-settings-v2';
-function loadSettings(): Settings {
-  const def: Settings = { name: '', volume: 0.6, showNames: true, serverUrl: '', seenHelp: false };
+const PREFS_KEY = 'coup-de-poele-prefs';
+function loadPrefs(): Prefs {
+  const def: Prefs = { name: '', color: -1, hat: 'toque', volume: 0.6, serverUrl: '' };
   try {
-    return { ...def, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}') };
+    return { ...def, ...JSON.parse(localStorage.getItem(PREFS_KEY) ?? '{}') };
   } catch {
     return def;
   }
@@ -31,84 +34,69 @@ function loadSettings(): Settings {
 
 interface State {
   screen: Screen;
-  settings: Settings;
-  progress: Progress;
+  prefs: Prefs;
   myId: string;
-  mode: 'solo' | 'multi' | null;
   lobby: LobbyState | null;
   chat: ChatMessage[];
   start: StartInfo | null;
-  hud: Snapshot | null;
-  result: GameResult | null;
-  reward: { xp: number; unlocked: string[] } | null;
+  view: View | null;
+  result: EndResult | null;
+  near: Near;
+  task: number | null; // mini-jeu ouvert
+  reveal: boolean;
   conn: 'ok' | 'reconnexion' | 'perdue';
   error: string;
   busy: boolean;
-  selSquads: number[];
-  selVehicles: number[];
-  arrestMode: boolean;
   toasts: Toast[];
-  soloPaused: boolean;
-  soloSpeed: number;
-  go: (s: Screen) => void;
-  setSettings: (s: Partial<Settings>) => void;
-  setProgress: (p: Progress) => void;
-  select: (squads: number[], vehicles: number[], add?: boolean) => void;
-  toast: (text: string, level: Toast['level']) => void;
+  showMap: boolean;
+  sabMenu: boolean;
   set: (s: Partial<State>) => void;
+  go: (s: Screen) => void;
+  setPrefs: (p: Partial<Prefs>) => void;
+  toast: (text: string) => void;
 }
 
-let toastId = 1;
-
+let tid = 1;
 export const useStore = create<State>((set, get) => ({
   screen: 'menu',
-  settings: loadSettings(),
-  progress: loadProgress(),
+  prefs: loadPrefs(),
   myId: '',
-  mode: null,
   lobby: null,
   chat: [],
   start: null,
-  hud: null,
+  view: null,
   result: null,
-  reward: null,
+  near: { use: null, report: null, kill: null, sniff: null },
+  task: null,
+  reveal: false,
   conn: 'ok',
   error: '',
   busy: false,
-  selSquads: [],
-  selVehicles: [],
-  arrestMode: false,
   toasts: [],
-  soloPaused: false,
-  soloSpeed: 1,
+  showMap: false,
+  sabMenu: false,
+  set: (s) => set(s),
   go: (screen) => set({ screen, error: '' }),
-  setSettings: (s) => {
-    const settings = { ...get().settings, ...s };
+  setPrefs: (p) => {
+    const prefs = { ...get().prefs, ...p };
     try {
-      localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+      localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
     } catch {
       /* rien */
     }
-    set({ settings });
+    set({ prefs });
   },
-  setProgress: (p) => {
-    saveProgress(p);
-    set({ progress: p });
-  },
-  select: (squads, vehicles, add = false) => {
-    if (add) {
-      const s = get();
-      const toggle = (cur: number[], ids: number[]) => {
-        const out = new Set(cur);
-        for (const id of ids) out.has(id) ? out.delete(id) : out.add(id);
-        return [...out];
-      };
-      set({ selSquads: toggle(s.selSquads, squads), selVehicles: toggle(s.selVehicles, vehicles) });
-    } else set({ selSquads: squads, selVehicles: vehicles, arrestMode: false });
-  },
-  toast: (text, level) => {
+  toast: (text) => {
     const now = Date.now();
-    set({ toasts: [...get().toasts.filter((t) => now - t.at < 7000), { id: toastId++, text, level, at: now }].slice(-4) });
+    set({ toasts: [...get().toasts.filter((t) => now - t.at < 6000), { id: tid++, text, at: now }].slice(-4) });
   },
-  set: (s) => set(s),
 }));
+
+/** événements de jeu reçus avec chaque vue : la scène Phaser s'y abonne */
+type EvListener = (e: GameEvent) => void;
+export const gameEvents = new Set<EvListener>();
+/** vues reçues (pour l'interpolation dans la scène, sans passer par React) */
+type ViewListener = (v: View) => void;
+export const viewListeners = new Set<ViewListener>();
+/** commande de déplacement (clavier + joystick) lue par la scène */
+export const input = { jx: 0, jy: 0 };

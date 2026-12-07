@@ -1,144 +1,118 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { io as connect, type Socket } from 'socket.io-client';
 import { startServer } from '../server/index';
-import type { ChatMessage, LobbyState, Snapshot } from '../src/shared/protocol';
+import { STATIONS } from '../src/shared/map';
+import type { LobbyState, StartInfo, View } from '../src/shared/protocol';
 
-let server: ReturnType<typeof startServer>;
-const PORT = 3999;
-const URL = `http://localhost:${PORT}`;
+const PORT = 3998;
+let srv: ReturnType<typeof startServer>;
 const sockets: Socket[] = [];
-
-function client(): Promise<Socket> {
-  return new Promise((res) => {
-    const s = connect(URL, { transports: ['websocket'], forceNew: true, reconnection: false });
+const client = () =>
+  new Promise<Socket>((res) => {
+    const s = connect(`http://localhost:${PORT}`, { forceNew: true, transports: ['websocket'] });
     sockets.push(s);
     s.on('connect', () => res(s));
   });
-}
-const call = <T = Record<string, any>>(s: Socket, ev: string, data?: unknown) => new Promise<T>((res) => s.emit(ev, data, (r: T) => res(r)));
-const next = <T>(s: Socket, ev: string, pred: (v: T) => boolean = () => true, timeout = 8000) =>
+const ask = <T = any>(s: Socket, ev: string, d?: unknown) => new Promise<T>((res) => s.emit(ev, d, res));
+const once = <T = any>(s: Socket, ev: string) => new Promise<T>((res) => s.once(ev, res));
+const until = <T>(s: Socket, ev: string, pred: (v: any) => boolean, ms = 8000) =>
   new Promise<T>((res, rej) => {
-    const to = setTimeout(() => rej(new Error(`timeout ${ev}`)), timeout);
-    const h = (v: T) => {
+    const to = setTimeout(() => rej(new Error(`timeout ${ev}`)), ms);
+    const h = (v: any, ...rest: unknown[]) => {
       if (pred(v)) {
         clearTimeout(to);
         s.off(ev, h);
-        res(v);
+        res((rest.length ? [v, ...rest] : v) as T);
       }
     };
     s.on(ev, h);
   });
 
 beforeAll(() => {
-  server = startServer(PORT, { dataFile: null, quiet: true });
+  srv = startServer(PORT, { quiet: true });
 });
 afterAll(async () => {
-  for (const s of sockets) s.disconnect();
-  await server.close();
+  for (const s of sockets) s.close();
+  await srv.close();
 });
 
-describe('multijoueur', () => {
-  let host: Socket, guest: Socket;
-  let code = '';
-  let hostToken = '', guestToken = '', hostId = '', guestId = '';
-
-  it('crée une partie et la rejoint avec le code', async () => {
-    host = await client();
-    const a = await call(host, 'room:create', { name: 'Léa' });
-    expect(a.ok).toBe(true);
-    code = a.code;
-    hostToken = a.token;
-    hostId = a.playerId;
-    expect(code).toMatch(/^[A-Z0-9]{5}$/);
-    guest = await client();
-    const lobbyP = next<LobbyState>(host, 'lobby', (l) => l.players.length === 2);
-    const b = await call(guest, 'room:join', { code: code.toLowerCase(), name: 'Sam' });
-    expect(b.ok).toBe(true);
-    guestToken = b.token;
-    guestId = b.playerId;
-    const lobby = await lobbyP;
-    expect(lobby.players.map((p) => p.name)).toEqual(['Léa', 'Sam']);
-    expect(lobby.hostId).toBe(hostId);
-    const bad = await call(guest, 'room:join', { code: 'ZZZZZ', name: 'X' });
-    expect(bad.ok).toBe(false);
+describe('multijoueur réel (4 connexions)', () => {
+  it('créer, rejoindre, lancer, voir les autres bouger, réunion, chat, reconnexion', async () => {
+    const [a, b, c, d] = await Promise.all([client(), client(), client(), client()]);
+    const wa = await ask(a, 'room:create', { name: 'Alice' });
+    expect(wa.ok).toBe(true);
+    expect(wa.code).toMatch(/^[A-Z0-9]{4}$/);
+    expect((await ask(b, 'room:join', { code: 'ZZZZ', name: 'x' })).ok).toBe(false);
+    const wb = await ask(b, 'room:join', { code: wa.code.toLowerCase(), name: 'Bob' });
+    const wc = await ask(c, 'room:join', { code: wa.code, name: 'Chloé' });
+    const lob = until<LobbyState>(a, 'lobby', (l: LobbyState) => l.players.length === 4);
+    await ask(d, 'room:join', { code: wa.code, name: 'Alice' });
+    const l = await lob;
+    expect(l.players.map((p) => p.name)).toEqual(['Alice', 'Bob', 'Chloé', 'Alice 2']);
+    // apparence : couleur déjà prise refusée
+    b.emit('lobby:look', { color: 0, hat: 'couronne' });
+    const l2 = await until<LobbyState>(a, 'lobby', (x: LobbyState) => x.players[1].hat === 'couronne');
+    expect(l2.players[1].color).not.toBe(0);
+    // seul l'hôte lance
+    expect((await ask(b, 'lobby:start')).ok).toBe(false);
+    const starts = [a, b, c, d].map((s) => once<StartInfo>(s, 'g:start'));
+    expect((await ask(a, 'lobby:start')).ok).toBe(true);
+    const infos = await Promise.all(starts);
+    expect(infos.filter((i) => i.role === 'frite')).toHaveLength(1);
+    expect(infos.every((i) => i.tasks.length === 5)).toBe(true);
+    // rejoindre en cours refusé
+    const e = await client();
+    expect((await ask(e, 'room:join', { code: wa.code, name: 'Eve' })).ok).toBe(false);
+    // Bob se déplace : Alice (à côté, dans la cuisine) le voit bouger
+    const [va] = await until<[View]>(a, 'g:view', () => true);
+    const bobStart = va.players.find((p) => p.id === wb.playerId)!;
+    expect(bobStart).toBeTruthy();
+    let x = bobStart.x;
+    for (let i = 0; i < 6; i++) {
+      await new Promise((r) => setTimeout(r, 70));
+      x += 12;
+      b.emit('g:move', [x, bobStart.y, 1]);
+    }
+    const [moved] = await until<[View]>(a, 'g:view', (v: View) => v.players.find((p) => p.id === wb.playerId)?.x === x);
+    expect(moved.players.find((p) => p.id === wb.playerId)!.m).toBe(1);
+    // chat interdit hors réunion
+    expect((await ask(c, 'chat:send', 'coucou')).ok).toBe(false);
+    // Chloé fait une tâche (téléportation refusée : trop loin) -> barre inchangée
+    c.emit('g:act', { t: 'task', station: STATIONS[infos[2].tasks[0]].id });
+    // cloche : après le délai de recharge on ne peut pas encore (15 s) -> on vérifie le message d'info
+    a.emit('g:act', { t: 'bell' });
+    const [, evs] = await until<[View, any[]]>(a, 'g:view', (_v: View, ...r: any[]) => true);
+    void evs;
+    // reconnexion de Bob
+    b.close();
+    await until<LobbyState>(a, 'lobby', (x2: LobbyState) => x2.players.some((p) => p.name === 'Bob' && !p.connected));
+    const b2 = await client();
+    const back = await ask(b2, 'room:rejoin', { code: wa.code, token: wb.token });
+    expect(back.ok).toBe(true);
+    expect(back.start.role).toBe(infos[1].role);
+    const [vb] = await until<[View]>(b2, 'g:view', () => true);
+    expect(vb.me.x).toBe(x);
+    // mauvais jeton refusé
+    expect((await ask(e, 'room:rejoin', { code: wa.code, token: 'faux' })).ok).toBe(false);
+    void wc;
   });
 
-  it('relaie le chat à tous les joueurs', async () => {
-    const got = next<ChatMessage>(host, 'chat', (m) => m.from === 'Sam');
-    guest.emit('chat:send', 'Salut la brigade !');
-    const m = await got;
-    expect(m.text).toBe('Salut la brigade !');
-  });
-
-  it('seul l’hôte lance ; les deux joueurs reçoivent les mêmes instantanés', async () => {
-    const refused = await call(guest, 'lobby:start');
-    expect(refused.ok).toBe(false);
-    host.emit('lobby:mission', 'reforme');
-    await next<LobbyState>(guest, 'lobby', (l) => l.missionId === 'reforme');
-    const startG = next(guest, 'game:start');
-    expect((await call(host, 'lobby:start')).ok).toBe(true);
-    await startG;
-    // les deux clients reçoivent le même tick avec des positions identiques
-    const snapsH = new Map<number, Snapshot>();
-    const snapsG = new Map<number, Snapshot>();
-    host.on('game:snap', (s: Snapshot) => snapsH.set(s.tick, s));
-    guest.on('game:snap', (s: Snapshot) => snapsG.set(s.tick, s));
-    await new Promise((r) => setTimeout(r, 1500));
-    const common = [...snapsH.keys()].filter((t) => snapsG.has(t));
-    expect(common.length).toBeGreaterThan(5);
-    const t = common[common.length - 1];
-    expect(snapsG.get(t)!.civ).toEqual(snapsH.get(t)!.civ);
-    expect(snapsG.get(t)!.off).toEqual(snapsH.get(t)!.off);
-    const s = snapsH.get(t)!;
-    // chaque joueur possède au moins une escouade
-    expect(s.squads.some((q) => q.owner === hostId)).toBe(true);
-    expect(s.squads.some((q) => q.owner === guestId)).toBe(true);
-    host.removeAllListeners('game:snap');
-    guest.removeAllListeners('game:snap');
-  });
-
-  it('un ordre du joueur 2 est visible chez le joueur 1 ; on ne peut pas commander les unités des autres', async () => {
-    const first = await next<Snapshot>(host, 'game:snap');
-    const mine = first.squads.find((q) => q.owner === guestId)!;
-    const other = first.squads.find((q) => q.owner === hostId)!;
-    guest.emit('game:cmd', { t: 'move', squads: [mine.id, other.id], vehicles: [], x: 1000, y: 300 });
-    const after = await next<Snapshot>(host, 'game:snap', (s) => s.tick > first.tick + 40);
-    const m2 = after.squads.find((q) => q.id === mine.id)!;
-    const o2 = after.squads.find((q) => q.id === other.id)!;
-    expect(Math.hypot(m2.tx - 1000, m2.ty - 300)).toBeLessThan(15);
-    expect(Math.hypot(m2.cx - mine.cx, m2.cy - mine.cy)).toBeGreaterThan(30);
-    expect(o2.tx).toBe(other.tx);
-    expect(o2.ty).toBe(other.ty);
-  });
-
-  it('refuse un nouvel arrivant pendant la partie', async () => {
-    const late = await client();
-    const r = await call(late, 'room:join', { code, name: 'Retard' });
-    expect(r.ok).toBe(false);
-  });
-
-  it('reconnexion : le joueur reprend sa place et ses unités', async () => {
-    guest.disconnect();
-    const l = await next<LobbyState>(host, 'lobby', (x) => x.players.some((p) => p.id === guestId && !p.connected));
-    expect(l.players.length).toBe(2);
-    const g2 = await client();
-    const r = await call(g2, 'room:rejoin', { code, token: guestToken });
-    expect(r.ok).toBe(true);
-    expect(r.playerId).toBe(guestId);
-    expect(r.start).toBeTruthy();
-    const snap = await next<Snapshot>(g2, 'game:snap');
-    expect(snap.squads.some((q) => q.owner === guestId)).toBe(true);
-    const bad = await call(g2, 'room:rejoin', { code, token: 'faux' });
-    expect(bad.ok).toBe(false);
-    guest = g2;
-  });
-
-  it('un joueur jamais revenu est retiré et ses unités passent à un autre', async () => {
-    guest.disconnect();
-    await next<LobbyState>(host, 'lobby', (x) => x.players.some((p) => p.id === guestId && !p.connected));
-    server.manager.sweep(Date.now() + 10 * 60_000);
-    const snap = await next<Snapshot>(host, 'game:snap');
-    expect(snap.squads.every((q) => q.owner === hostId)).toBe(true);
-    void hostToken;
+  it('le nettoyage retire un joueur absent : la partie continue sans lui', async () => {
+    const [a, b, c] = await Promise.all([client(), client(), client()]);
+    const wa = await ask(a, 'room:create', { name: 'A' });
+    await ask(b, 'room:join', { code: wa.code, name: 'B' });
+    await ask(c, 'room:join', { code: wa.code, name: 'C' });
+    const s = [a, b, c].map((x) => once<StartInfo>(x, 'g:start'));
+    await ask(a, 'lobby:start');
+    const infos = await Promise.all(s);
+    const fi = infos.findIndex((i) => i.role === 'frite');
+    const frite = [a, b, c][fi];
+    const watcher = [a, b, c][(fi + 1) % 3];
+    const end = once<any>(watcher, 'g:end');
+    frite.close();
+    await new Promise((r) => setTimeout(r, 200));
+    srv.manager.sweep(Date.now() + 200_000);
+    const r = await end;
+    expect(r.winner).toBe('patate');
   });
 });

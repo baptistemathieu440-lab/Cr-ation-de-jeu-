@@ -1,192 +1,175 @@
-import { useEffect, useRef, useState } from 'react';
-import { MISSIONS, missionById } from '../../shared/missions';
+import { useState } from 'react';
+import { COLORS, HATS, MIN_PLAYERS } from '../../shared/protocol';
 import { sfx } from '../audio';
-import { session } from '../session';
+import { net } from '../net';
 import { useStore } from '../store';
-import { Difficulty, ErrorBox, Page } from './common';
+import { Avatar, Chat, ErrorBox } from './common';
 
-export function JoinScreen() {
-  const busy = useStore((s) => s.busy);
-  const [code, setCode] = useState('');
-  const join = async () => {
-    if (code.trim().length < 4) return;
-    sfx('click');
-    useStore.setState({ busy: true, error: '' });
-    try {
-      await session.joinRoom(code.trim().toUpperCase());
-    } catch (e) {
-      useStore.setState({ error: (e as Error).message });
-    } finally {
-      useStore.setState({ busy: false });
-    }
-  };
-  return (
-    <Page title="Rejoindre une partie">
-      <p>Entrez le code donné par l’hôte de la partie :</p>
-      <input
-        className="code-input"
-        autoFocus
-        value={code}
-        maxLength={5}
-        placeholder="ABCDE"
-        onChange={(e) => setCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
-        onKeyDown={(e) => e.key === 'Enter' && join()}
-      />
-      <button className="btn big green" disabled={busy || code.length < 4} onClick={join}>
-        {busy ? 'Connexion…' : 'Rejoindre'}
-      </button>
-      <ErrorBox />
-    </Page>
-  );
-}
-
-export function Chat({ compact }: { compact?: boolean }) {
-  const chat = useStore((s) => s.chat);
-  const [text, setText] = useState('');
-  const box = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    box.current?.scrollTo(0, box.current.scrollHeight);
-  }, [chat]);
-  const send = () => {
-    const t = text.trim();
-    if (!t) return;
-    session.chat(t);
-    setText('');
-  };
-  return (
-    <div className={`chat ${compact ? 'compact' : ''}`}>
-      <div className="chat-log" ref={box}>
-        {chat.map((m) => (
-          <div key={m.id} className={m.from ? 'msg' : 'msg sys'}>
-            {m.from && <b style={{ color: m.color }}>{m.from} : </b>}
-            {m.text}
-          </div>
-        ))}
-        {!chat.length && <div className="msg sys">Aucun message pour l’instant.</div>}
-      </div>
-      <div className="chat-in">
-        <input
-          value={text}
-          maxLength={200}
-          placeholder="Écrire un message…"
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => {
-            e.stopPropagation();
-            if (e.key === 'Enter') send();
-            if (e.key === 'Escape') (e.target as HTMLInputElement).blur();
-          }}
-        />
-        <button className="btn small" onClick={send}>
-          ➤
-        </button>
-      </div>
-    </div>
-  );
-}
+const HAT_NAMES: Record<string, string> = { toque: 'Toque', couronne: 'Couronne', beret: 'Béret', casquette: 'Casquette', fleur: 'Fleur', aucun: 'Rien' };
 
 export function LobbyScreen() {
-  const { lobby, myId, busy, conn } = useStore();
+  const { lobby, myId, busy, conn, setPrefs } = useStore();
   const [copied, setCopied] = useState(false);
   if (!lobby) return null;
+  const me = lobby.players.find((p) => p.id === myId);
   const host = lobby.hostId === myId;
-  const mission = missionById(lobby.missionId);
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(lobby.code);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      /* rien */
-    }
-  };
+  const n = lobby.players.filter((p) => p.connected).length;
+  const taken = new Set(lobby.players.filter((p) => p.id !== myId).map((p) => p.color));
+  const s = lobby.settings;
   const start = async () => {
     sfx('click');
     useStore.setState({ busy: true, error: '' });
     try {
-      await session.startMulti();
+      await net.start();
     } catch (e) {
       useStore.setState({ error: (e as Error).message });
     } finally {
       useStore.setState({ busy: false });
     }
   };
+  const share = async () => {
+    const text = `Viens jouer à COUP D’POÊLE ! ${window.location.origin} – code : ${lobby.code}`;
+    try {
+      if (navigator.share) await navigator.share({ text });
+      else {
+        await navigator.clipboard.writeText(text);
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1500);
+      }
+    } catch {
+      /* annulé */
+    }
+  };
   return (
-    <div className="page">
-      <div className="card page-card wide lobby">
-        <div className="page-head">
-          <button className="btn ghost" onClick={() => session.leave()}>
+    <div className="screen lobby scroll">
+      <div className="lobby-wrap">
+        <header className="lobby-head">
+          <button className="btn small ghost" onClick={() => net.leave()}>
             ← Quitter
           </button>
-          <h2>Salon de la partie</h2>
-          {conn !== 'ok' && <span className="pill warn">Reconnexion…</span>}
-        </div>
+          <div className="code-box">
+            <span>CODE</span>
+            <b data-testid="room-code">{lobby.code}</b>
+            <button className="btn small" onClick={share}>
+              {copied ? '✔ Copié' : '📤 Partager'}
+            </button>
+          </div>
+          {conn !== 'ok' && <span className="pill red">Reconnexion…</span>}
+        </header>
+
         <div className="lobby-grid">
-          <div>
-            <div className="code-box">
-              <div className="muted">Code à partager</div>
-              <div className="code" data-testid="room-code">
-                {lobby.code}
-              </div>
-              <button className="btn small" onClick={copy}>
-                {copied ? '✔ Copié' : '📋 Copier'}
-              </button>
-            </div>
+          <section className="card">
             <h3>
-              Joueurs ({lobby.players.length}/8)
+              Cuisiniers ({lobby.players.length}/10)
             </h3>
-            <ul className="players">
+            <div className="crew">
               {lobby.players.map((p) => (
-                <li key={p.id} className={p.connected ? '' : 'off'}>
-                  <span className="dot" style={{ background: p.color }} />
-                  {p.name}
-                  {p.host && <span className="pill">hôte</span>}
-                  {p.id === myId && <span className="pill me">vous</span>}
-                  {!p.connected && <span className="pill warn">déconnecté</span>}
-                </li>
-              ))}
-            </ul>
-            <p className="muted small">Chaque joueur reçoit ses propres escouades (anneau de sa couleur). Plus vous êtes nombreux, plus il y a d’unités.</p>
-          </div>
-          <div>
-            <h3>Mission {host ? '(choisissez)' : ''}</h3>
-            <div className="mission-list">
-              {MISSIONS.map((m) => (
-                <button
-                  key={m.id}
-                  className={`mission ${m.id === lobby.missionId ? 'sel' : ''}`}
-                  disabled={!host}
-                  onClick={() => {
-                    sfx('click');
-                    session.setMission(m.id);
-                  }}
-                >
-                  <span className="emoji">{m.emoji}</span>
-                  <span>
-                    <b>{m.title}</b>
-                    <small>
-                      {m.pitch} · {Math.round(m.duration / 60)} min <Difficulty d={m.difficulty} />
-                    </small>
-                  </span>
-                </button>
+                <div key={p.id} className={`crew-card ${p.connected ? '' : 'off'} ${p.id === myId ? 'me' : ''}`}>
+                  <Avatar color={p.color} hat={p.hat} size={58} />
+                  <span className="pname">{p.name}</span>
+                  {p.host && <span className="pill">👨‍🍳 chef</span>}
+                </div>
               ))}
             </div>
-            <p className="brief">{mission.briefing}</p>
-          </div>
-          <div className="lobby-chat">
+            {host ? (
+              <div className="settings">
+                <h4>Réglages (chef)</h4>
+                <label>
+                  Frites Masquées
+                  <div className="seg">
+                    {[1, 2].map((v) => (
+                      <button key={v} className={s.impostors === v ? 'on' : ''} onClick={() => net.settings({ impostors: v as 1 | 2 })}>
+                        {v}
+                      </button>
+                    ))}
+                  </div>
+                </label>
+                <label>
+                  Recharge poêle
+                  <div className="seg">
+                    {[15, 20, 25, 30, 40].map((v) => (
+                      <button key={v} className={s.killCooldown === v ? 'on' : ''} onClick={() => net.settings({ killCooldown: v })}>
+                        {v}s
+                      </button>
+                    ))}
+                  </div>
+                </label>
+                <label>
+                  Tâches par patate
+                  <div className="seg">
+                    {[3, 4, 5, 6, 7].map((v) => (
+                      <button key={v} className={s.tasks === v ? 'on' : ''} onClick={() => net.settings({ tasks: v })}>
+                        {v}
+                      </button>
+                    ))}
+                  </div>
+                </label>
+              </div>
+            ) : (
+              <p className="muted small">
+                {s.impostors} Frite{s.impostors > 1 ? 's' : ''} Masquée{s.impostors > 1 ? 's' : ''} · recharge {s.killCooldown}s · {s.tasks} tâches
+              </p>
+            )}
+          </section>
+
+          {me && (
+            <section className="card look">
+              <h3>Ton style</h3>
+              <div className="look-preview">
+                <Avatar color={me.color} hat={me.hat} size={130} />
+                <b>{me.name}</b>
+              </div>
+              <div className="colors">
+                {COLORS.map((c, i) => (
+                  <button
+                    key={c.id}
+                    title={c.name}
+                    className={`swatch ${me.color === i ? 'on' : ''}`}
+                    disabled={taken.has(i)}
+                    style={{ background: c.hex }}
+                    onClick={() => {
+                      sfx('click');
+                      setPrefs({ color: i });
+                      net.look(i, undefined);
+                    }}
+                  />
+                ))}
+              </div>
+              <div className="hats">
+                {HATS.map((h) => (
+                  <button
+                    key={h}
+                    className={me.hat === h ? 'on' : ''}
+                    onClick={() => {
+                      sfx('click');
+                      setPrefs({ hat: h });
+                      net.look(undefined, h);
+                    }}
+                  >
+                    <Avatar color={me.color} hat={h} size={40} />
+                    <small>{HAT_NAMES[h]}</small>
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
+
+          <section className="card chat-card">
             <h3>Discussion</h3>
             <Chat />
-          </div>
+          </section>
         </div>
-        <div className="lobby-foot">
+
+        <footer className="lobby-foot">
           <ErrorBox />
           {host ? (
-            <button className="btn big green" disabled={busy} onClick={start} data-testid="start">
-              ▶ Lancer la mission
+            <button className="btn big yellow" disabled={busy || (n > 1 && n < MIN_PLAYERS)} onClick={start} data-testid="start">
+              {n === 1 ? '🥔 Entraînement solo' : n < MIN_PLAYERS ? `En attente… (${MIN_PLAYERS} joueurs minimum)` : `🍳 Lancer la partie (${n} joueurs)`}
             </button>
           ) : (
-            <div className="waiting">⏳ En attente du lancement par l’hôte…</div>
+            <div className="waiting">⏳ Le chef va lancer la partie… Choisis ta couleur et ton chapeau !</div>
           )}
-        </div>
+        </footer>
       </div>
     </div>
   );

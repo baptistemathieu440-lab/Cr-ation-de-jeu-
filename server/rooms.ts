@@ -1,78 +1,76 @@
 import { randomBytes } from 'node:crypto';
 import type { Server, Socket } from 'socket.io';
-import { missionById, MISSIONS } from '../src/shared/missions';
 import {
-  MAX_PLAYERS, PLAYER_COLORS, sanitizeName, type ChatMessage, type Command, type GameResult, type LobbyState, type PlayerInfo, type StartInfo,
+  COLORS, HATS, MAX_PLAYERS, MIN_PLAYERS, sanitizeName, type Action, type ChatMessage, type Hat, type LobbyState, type Settings,
 } from '../src/shared/protocol';
 import { randomSeed } from '../src/shared/rng';
-import { DT, GameSim } from '../src/shared/sim';
-import type { Leaderboard } from './leaderboard';
+import { DT, Game } from './game';
 
-/** Délai avant qu'un joueur déconnecté soit retiré (reconnexion possible avant) */
-export const RECONNECT_GRACE_MS = 120_000;
+export const RECONNECT_GRACE_MS = 90_000;
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const SEND_EVERY = 2;
 
-interface RoomPlayer {
+interface RP {
   id: string;
   token: string;
   name: string;
-  color: string;
+  color: number;
+  hat: Hat;
   socketId: string | null;
   connected: boolean;
   leftAt: number;
-  cmdBudget: number;
+  budget: number;
   chatBudget: number;
 }
-
-type Ack = (res: Record<string, unknown>) => void;
+type AckFn = (r: Record<string, unknown>) => void;
+const safeAck = (a: unknown): AckFn => (typeof a === 'function' ? (a as AckFn) : () => {});
 
 export class Room {
   hostId = '';
-  missionId = MISSIONS[0].id;
-  phase: LobbyState['phase'] = 'lobby';
-  players: RoomPlayer[] = [];
-  sim: GameSim | null = null;
-  start: StartInfo | null = null;
-  result: GameResult | null = null;
+  players: RP[] = [];
+  settings: Settings = { impostors: 1, killCooldown: 25, tasks: 5 };
+  game: Game | null = null;
   chat: ChatMessage[] = [];
   emptySince = 0;
   private timer: NodeJS.Timeout | null = null;
   private chatId = 1;
+  private lastPhase = '';
 
-  constructor(readonly code: string, private io: Server, private board: Leaderboard) {}
+  constructor(readonly code: string, private io: Server) {}
 
   lobby(): LobbyState {
-    return { code: this.code, hostId: this.hostId, missionId: this.missionId, phase: this.phase, players: this.players.map((p) => this.info(p)) };
-  }
-  private info(p: RoomPlayer): PlayerInfo {
-    return { id: p.id, name: p.name, color: p.color, connected: p.connected, host: p.id === this.hostId };
+    return {
+      code: this.code, hostId: this.hostId, phase: this.game ? 'game' : 'lobby', settings: this.settings,
+      players: this.players.map((p) => ({ id: p.id, name: p.name, color: p.color, hat: p.hat, connected: p.connected, host: p.id === this.hostId })),
+    };
   }
   broadcastLobby() {
     this.io.to(this.code).emit('lobby', this.lobby());
   }
+  sock(p: RP) {
+    return p.socketId ? this.io.sockets.sockets.get(p.socketId) : undefined;
+  }
 
-  addPlayer(name: string, socket: Socket): RoomPlayer {
+  addPlayer(name: string, socket: Socket): RP {
     const used = new Set(this.players.map((p) => p.color));
-    const p: RoomPlayer = {
+    const p: RP = {
       id: randomBytes(6).toString('hex'), token: randomBytes(16).toString('hex'), name: this.uniqueName(sanitizeName(name)),
-      color: PLAYER_COLORS.find((c) => !used.has(c)) ?? PLAYER_COLORS[0], socketId: socket.id, connected: true, leftAt: 0, cmdBudget: 40, chatBudget: 5,
+      color: COLORS.findIndex((_, i) => !used.has(i)), hat: 'toque', socketId: socket.id, connected: true, leftAt: 0, budget: 60, chatBudget: 5,
     };
+    if (p.color < 0) p.color = 0;
     this.players.push(p);
     if (!this.hostId) this.hostId = p.id;
     socket.join(this.code);
-    this.system(`${p.name} a rejoint la partie.`);
+    this.system(`${p.name} a rejoint la cuisine.`);
     this.broadcastLobby();
     return p;
   }
-
   private uniqueName(n: string) {
-    let name = n;
-    let k = 2;
-    while (this.players.some((p) => p.name === name)) name = `${n} ${k++}`;
+    let name = n, k = 2;
+    while (this.players.some((p) => p.name.toLowerCase() === name.toLowerCase())) name = `${n} ${k++}`;
     return name;
   }
-
-  attach(p: RoomPlayer, socket: Socket) {
+  attach(p: RP, socket: Socket) {
     p.socketId = socket.id;
     p.connected = true;
     p.leftAt = 0;
@@ -80,208 +78,243 @@ export class Room {
     this.system(`${p.name} est de retour.`);
     this.broadcastLobby();
   }
-
-  detach(p: RoomPlayer) {
+  detach(p: RP) {
     p.connected = false;
     p.socketId = null;
     p.leftAt = Date.now();
-    this.system(`${p.name} s’est déconnecté(e)… (reconnexion possible pendant 2 min)`);
+    this.system(`${p.name} a perdu la connexion…`);
     if (p.id === this.hostId) this.transferHost();
     this.broadcastLobby();
   }
-
-  remove(p: RoomPlayer, reason: string) {
+  remove(p: RP, reason: string) {
     this.players = this.players.filter((x) => x !== p);
     this.system(`${p.name} ${reason}`);
-    if (this.sim && this.players.length) {
-      const heir = this.players.find((x) => x.connected) ?? this.players[0];
-      this.sim.reassign(p.id, heir.id);
-      this.system(`Les unités de ${p.name} passent sous le contrôle de ${heir.name}.`);
-    }
+    this.game?.removePlayer(p.id);
     if (p.id === this.hostId) this.transferHost();
     this.broadcastLobby();
   }
-
   private transferHost() {
-    const next = this.players.find((x) => x.connected && x.id !== this.hostId);
+    const next = this.players.find((x) => x.connected && x.id !== this.hostId) ?? this.players.find((x) => x.id !== this.hostId);
     if (next) {
       this.hostId = next.id;
-      this.system(`${next.name} devient l’hôte de la partie.`);
+      this.system(`${next.name} devient le chef de la partie.`);
     }
   }
 
+  // ───────── chat : les fantômes ne parlent qu'aux fantômes ; pendant la partie, les vivants se taisent (sauf réunions)
   system(text: string) {
-    this.pushChat({ id: this.chatId++, from: '', color: '#9fb3c8', text, at: Date.now() });
+    this.post({ id: this.chatId++, from: '', color: '#b8a6d9', text });
   }
-
-  pushChat(m: ChatMessage) {
+  private post(m: ChatMessage) {
+    if (m.ghost && this.game) {
+      for (const p of this.players) if (!this.game.get(p.id)?.alive) this.sock(p)?.emit('chat', m);
+      return;
+    }
     this.chat.push(m);
     if (this.chat.length > 60) this.chat.shift();
     this.io.to(this.code).emit('chat', m);
   }
-
-  say(p: RoomPlayer, raw: unknown) {
-    if (typeof raw !== 'string') return;
-    const text = raw.replace(/[\u0000-\u001f]/g, '').trim().slice(0, 200);
-    if (!text || p.chatBudget < 1) return;
+  say(p: RP, raw: unknown): string | null {
+    if (typeof raw !== 'string') return null;
+    const text = raw.replace(/[\u0000-\u001f]/g, '').trim().slice(0, 160);
+    if (!text) return null;
+    if (p.chatBudget < 1) return 'Doucement ! Attendez un peu avant d’écrire.';
+    const g = this.game;
+    let ghost = false;
+    if (g && g.phase !== 'ended') {
+      const gp = g.get(p.id);
+      if (gp && !gp.alive) ghost = true;
+      else if (g.phase === 'play') return 'Chut ! On ne parle que pendant les réunions.';
+    }
     p.chatBudget -= 1;
-    this.pushChat({ id: this.chatId++, from: p.name, color: p.color, text, at: Date.now() });
-  }
-
-  setMission(p: RoomPlayer, id: unknown) {
-    if (p.id !== this.hostId || this.phase === 'playing' || typeof id !== 'string' || !MISSIONS.some((m) => m.id === id)) return;
-    this.missionId = id;
-    this.broadcastLobby();
-  }
-
-  startGame(p: RoomPlayer): string | null {
-    if (p.id !== this.hostId) return 'Seul l’hôte peut lancer la partie.';
-    if (this.phase === 'playing') return 'Partie déjà en cours.';
-    const active = this.players.filter((x) => x.connected);
-    const seed = randomSeed();
-    this.sim = new GameSim(this.missionId, active.map((x) => ({ id: x.id, name: x.name, color: x.color })), seed);
-    // les joueurs déconnectés au lancement ne reçoivent pas d'unités
-    this.start = { missionId: this.missionId, seed, solo: false, players: this.players.map((x) => this.info(x)) };
-    this.result = null;
-    this.phase = 'playing';
-    this.io.to(this.code).emit('game:start', this.start);
-    this.system(`Mission lancée : ${missionById(this.missionId).title}. Bonne chance !`);
-    this.broadcastLobby();
-    let tick = 0;
-    this.timer = setInterval(() => {
-      const sim = this.sim;
-      if (!sim) return;
-      sim.step();
-      tick++;
-      for (const pl of this.players) {
-        pl.cmdBudget = Math.min(40, pl.cmdBudget + 1);
-        if (tick % 20 === 0) pl.chatBudget = Math.min(5, pl.chatBudget + 1);
-      }
-      if (tick % 2 === 0 || sim.ended) this.io.to(this.code).emit('game:snap', sim.snapshot());
-      if (sim.ended) this.end();
-    }, DT * 1000);
+    this.post({ id: this.chatId++, from: p.name, color: COLORS[p.color].hex, text, ghost });
     return null;
   }
 
-  private end() {
-    if (this.timer) clearInterval(this.timer);
-    this.timer = null;
-    const r = this.sim?.result;
-    if (!r) return;
-    this.result = r;
-    this.phase = 'ended';
-    this.io.to(this.code).emit('game:end', r);
-    this.board.add({ missionId: r.missionId, score: r.score, stars: r.stars, players: r.players.map((x) => x.name), mode: r.players.length > 1 ? 'multi' : 'solo', date: Date.now() });
+  look(p: RP, color: unknown, hat: unknown) {
+    if (this.game) return;
+    if (typeof color === 'number' && color >= 0 && color < COLORS.length && !this.players.some((x) => x !== p && x.color === color)) p.color = color;
+    if (typeof hat === 'string' && (HATS as readonly string[]).includes(hat)) p.hat = hat as Hat;
+    this.broadcastLobby();
+  }
+  setSettings(p: RP, s: Partial<Settings>) {
+    if (p.id !== this.hostId || this.game || !s) return;
+    if (s.impostors === 1 || s.impostors === 2) this.settings.impostors = s.impostors;
+    if (typeof s.killCooldown === 'number' && [15, 20, 25, 30, 40].includes(s.killCooldown)) this.settings.killCooldown = s.killCooldown;
+    if (typeof s.tasks === 'number' && s.tasks >= 3 && s.tasks <= 7) this.settings.tasks = Math.round(s.tasks);
     this.broadcastLobby();
   }
 
-  backToLobby(p: RoomPlayer) {
-    if (p.id !== this.hostId || this.phase === 'playing') return;
-    this.phase = 'lobby';
-    this.sim = null;
-    this.start = null;
+  startGame(p: RP): string | null {
+    if (p.id !== this.hostId) return 'Seul le chef de la partie peut lancer.';
+    if (this.game) return 'La partie est déjà lancée.';
+    const active = this.players.filter((x) => x.connected);
+    if (active.length > 1 && active.length < MIN_PLAYERS) return `Il faut au moins ${MIN_PLAYERS} joueurs (ou lancez seul pour l’entraînement).`;
+    this.game = new Game(active.map((x) => ({ id: x.id, name: x.name, color: x.color, hat: x.hat })), this.settings, randomSeed());
+    for (const x of active) this.sock(x)?.emit('g:start', this.game.startInfo(x.id));
+    this.lastPhase = 'play';
+    let tick = 0;
+    this.timer = setInterval(() => this.tick(tick++), DT * 1000);
     this.broadcastLobby();
+    return null;
   }
 
-  command(p: RoomPlayer, cmd: unknown) {
-    if (!this.sim || this.phase !== 'playing' || p.cmdBudget < 1) return;
-    if (!cmd || typeof cmd !== 'object' || typeof (cmd as Command).t !== 'string') return;
-    p.cmdBudget -= 1;
-    try {
-      this.sim.command(p.id, cmd as Command);
-    } catch (err) {
-      console.warn('Ordre invalide ignoré', err);
+  private tick(n: number) {
+    const g = this.game;
+    if (!g) return;
+    g.step();
+    if (g.phase !== this.lastPhase) {
+      if (g.phase === 'meeting') this.system(g.meetingText());
+      this.lastPhase = g.phase;
+    }
+    if (n % 20 === 0) for (const p of this.players) {
+      p.budget = 60;
+      p.chatBudget = Math.min(5, p.chatBudget + 1);
+    }
+    if (n % SEND_EVERY === 0 || g.phase === 'ended') {
+      for (const p of this.players) {
+        const s = this.sock(p);
+        if (!s || !g.get(p.id)) continue;
+        s.emit('g:view', g.view(p.id), g.drainEvents(p.id));
+      }
+    }
+    if (g.phase === 'ended' && g.result) {
+      this.io.to(this.code).emit('g:end', g.result);
+      this.stopTimer();
+      this.game = null;
+      this.lastResult = g.result;
+      this.broadcastLobby();
     }
   }
+  lastResult: import('../src/shared/protocol').EndResult | null = null;
 
-  dispose() {
+  action(p: RP, a: unknown) {
+    if (!this.game || p.budget < 1 || !a || typeof a !== 'object') return;
+    p.budget--;
+    this.game.act(p.id, a as Action);
+  }
+  move(p: RP, d: unknown) {
+    if (!this.game || !Array.isArray(d)) return;
+    this.game.move(p.id, d[0], d[1], d[2]);
+  }
+  stopTimer() {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+  }
+  dispose() {
+    this.stopTimer();
+    this.game = null;
   }
 }
 
 export class RoomManager {
   rooms = new Map<string, Room>();
   private bySocket = new Map<string, { room: Room; playerId: string }>();
+  private sweeper: NodeJS.Timeout;
 
-  constructor(private io: Server, private board: Leaderboard) {
+  constructor(private io: Server) {
     io.on('connection', (s) => this.bind(s));
-    setInterval(() => this.sweep(), 5000).unref();
+    this.sweeper = setInterval(() => this.sweep(Date.now()), 5000);
+  }
+  close() {
+    clearInterval(this.sweeper);
+    for (const r of this.rooms.values()) r.dispose();
   }
 
   private newCode() {
     for (;;) {
       let c = '';
-      const b = randomBytes(5);
-      for (let i = 0; i < 5; i++) c += CODE_CHARS[b[i] % CODE_CHARS.length];
+      for (let i = 0; i < 4; i++) c += CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)];
       if (!this.rooms.has(c)) return c;
     }
   }
 
-  private ctx(s: Socket) {
-    const e = this.bySocket.get(s.id);
-    if (!e) return null;
-    const p = e.room.players.find((x) => x.id === e.playerId);
-    return p ? { room: e.room, player: p } : null;
+  private welcome(room: Room, p: RP) {
+    const g = room.game;
+    return {
+      ok: true, code: room.code, token: p.token, playerId: p.id, lobby: room.lobby(), chat: room.chat,
+      start: g && g.get(p.id) ? g.startInfo(p.id) : null,
+    };
   }
 
-  private welcome(room: Room, p: RoomPlayer) {
-    return { ok: true, code: room.code, token: p.token, playerId: p.id, lobby: room.lobby(), chat: room.chat, start: room.phase === 'playing' ? room.start : null, result: room.phase === 'ended' ? room.result : null };
+  private ctx(s: Socket) {
+    const c = this.bySocket.get(s.id);
+    if (!c) return null;
+    const player = c.room.players.find((p) => p.id === c.playerId);
+    return player ? { room: c.room, player } : null;
+  }
+
+  private leave(s: Socket) {
+    const c = this.ctx(s);
+    if (!c) return;
+    this.bySocket.delete(s.id);
+    s.leave(c.room.code);
+    c.room.remove(c.player, 'a quitté la cuisine.');
+    this.cleanup(c.room);
+  }
+  private cleanup(room: Room) {
+    if (room.players.length === 0) {
+      room.dispose();
+      this.rooms.delete(room.code);
+    }
   }
 
   private bind(s: Socket) {
-    const safeAck = (ack: unknown): Ack => (typeof ack === 'function' ? (ack as Ack) : () => {});
-    s.on('room:create', (data: { name?: string }, ack: unknown) => {
+    s.on('room:create', (d: { name?: string }, ack: unknown) => {
       this.leave(s);
-      const room = new Room(this.newCode(), this.io, this.board);
+      const room = new Room(this.newCode(), this.io);
       this.rooms.set(room.code, room);
-      const p = room.addPlayer(data?.name ?? '', s);
+      const p = room.addPlayer(d?.name ?? '', s);
       this.bySocket.set(s.id, { room, playerId: p.id });
       safeAck(ack)(this.welcome(room, p));
     });
-    s.on('room:join', (data: { code?: string; name?: string }, ack: unknown) => {
-      const code = String(data?.code ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    s.on('room:join', (d: { code?: string; name?: string }, ack: unknown) => {
+      const code = String(d?.code ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
       const room = this.rooms.get(code);
       if (!room) return safeAck(ack)({ ok: false, error: 'Aucune partie avec ce code.' });
-      if (room.phase === 'playing') return safeAck(ack)({ ok: false, error: 'La partie a déjà commencé. Attendez la fin de la mission.' });
-      if (room.players.length >= MAX_PLAYERS) return safeAck(ack)({ ok: false, error: 'La partie est complète (8 joueurs max).' });
+      if (room.game) return safeAck(ack)({ ok: false, error: 'La partie a déjà commencé. Attendez la fin de la manche.' });
+      if (room.players.length >= MAX_PLAYERS) return safeAck(ack)({ ok: false, error: `La partie est complète (${MAX_PLAYERS} joueurs max).` });
       this.leave(s);
-      const p = room.addPlayer(data?.name ?? '', s);
+      const p = room.addPlayer(d?.name ?? '', s);
       this.bySocket.set(s.id, { room, playerId: p.id });
       safeAck(ack)(this.welcome(room, p));
     });
-    s.on('room:rejoin', (data: { code?: string; token?: string }, ack: unknown) => {
-      const room = this.rooms.get(String(data?.code ?? ''));
-      const p = room?.players.find((x) => x.token === data?.token);
-      if (!room || !p) return safeAck(ack)({ ok: false, error: 'Impossible de reprendre la partie (expirée).' });
+    s.on('room:rejoin', (d: { code?: string; token?: string }, ack: unknown) => {
+      const room = this.rooms.get(String(d?.code ?? '').toUpperCase());
+      const p = room?.players.find((x) => x.token === d?.token);
+      if (!room || !p) return safeAck(ack)({ ok: false, error: 'Impossible de reprendre : la partie n’existe plus.' });
       if (p.socketId && p.socketId !== s.id) this.bySocket.delete(p.socketId);
       room.attach(p, s);
       this.bySocket.set(s.id, { room, playerId: p.id });
       safeAck(ack)(this.welcome(room, p));
-      if (room.sim && room.phase === 'playing') s.emit('game:snap', room.sim.snapshot());
     });
     s.on('room:leave', () => this.leave(s));
-    s.on('lobby:mission', (id: unknown) => {
+    s.on('lobby:look', (d: { color?: unknown; hat?: unknown }) => {
       const c = this.ctx(s);
-      c?.room.setMission(c.player, id);
+      c?.room.look(c.player, d?.color, d?.hat);
+    });
+    s.on('lobby:settings', (d: Partial<Settings>) => {
+      const c = this.ctx(s);
+      c?.room.setSettings(c.player, d);
     });
     s.on('lobby:start', (_: unknown, ack: unknown) => {
       const c = this.ctx(s);
-      if (!c) return safeAck(ack)({ ok: false, error: 'Pas dans une partie.' });
+      if (!c) return safeAck(ack)({ ok: false, error: 'Vous n’êtes pas dans une partie.' });
       const err = c.room.startGame(c.player);
       safeAck(ack)(err ? { ok: false, error: err } : { ok: true });
     });
-    s.on('lobby:back', () => {
+    s.on('g:move', (d: unknown) => {
       const c = this.ctx(s);
-      c?.room.backToLobby(c.player);
+      if (c) c.room.move(c.player, d);
     });
-    s.on('game:cmd', (cmd: unknown) => {
+    s.on('g:act', (a: unknown) => {
       const c = this.ctx(s);
-      c?.room.command(c.player, cmd);
+      if (c) c.room.action(c.player, a);
     });
-    s.on('chat:send', (text: unknown) => {
+    s.on('chat:send', (text: unknown, ack: unknown) => {
       const c = this.ctx(s);
-      c?.room.say(c.player, text);
+      const err = c ? c.room.say(c.player, text) : null;
+      safeAck(ack)(err ? { ok: false, error: err } : { ok: true });
     });
     s.on('disconnect', () => {
       const c = this.ctx(s);
@@ -290,28 +323,10 @@ export class RoomManager {
     });
   }
 
-  private leave(s: Socket) {
-    const c = this.ctx(s);
-    this.bySocket.delete(s.id);
-    if (!c) return;
-    s.leave(c.room.code);
-    c.room.remove(c.player, 'a quitté la partie.');
-    if (!c.room.players.length) this.drop(c.room);
-  }
-
-  private drop(room: Room) {
-    room.dispose();
-    this.rooms.delete(room.code);
-  }
-
-  /** Retire les joueurs déconnectés depuis trop longtemps et les salons vides */
-  sweep(now = Date.now()) {
-    for (const room of this.rooms.values()) {
-      for (const p of [...room.players]) if (!p.connected && now - p.leftAt > RECONNECT_GRACE_MS) room.remove(p, 'n’est pas revenu(e) : retiré(e) de la partie.');
-      if (!room.players.some((p) => p.connected)) {
-        if (!room.emptySince) room.emptySince = now;
-        if (!room.players.length || now - room.emptySince > RECONNECT_GRACE_MS) this.drop(room);
-      } else room.emptySince = 0;
+  sweep(now: number) {
+    for (const room of [...this.rooms.values()]) {
+      for (const p of [...room.players]) if (!p.connected && now - p.leftAt > RECONNECT_GRACE_MS) room.remove(p, 'n’est pas revenu(e) et quitte la partie.');
+      this.cleanup(room);
     }
   }
 }

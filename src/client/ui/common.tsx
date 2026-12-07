@@ -1,47 +1,68 @@
-import type { ReactNode } from 'react';
-import { sfx } from '../audio';
-import { useStore, type Screen } from '../store';
+import { memo, useEffect, useRef, useState } from 'react';
+import { COLORS, type Hat } from '../../shared/protocol';
+import { avatarSvg, svgUrl } from '../avatar';
+import { net } from '../net';
+import { useStore } from '../store';
 
-export function Page({ title, children, back = 'menu', wide }: { title: string; children: ReactNode; back?: Screen; wide?: boolean }) {
-  const go = useStore((s) => s.go);
+export const Avatar = memo(function Avatar({ color, hat, size = 64, ghost, flip, className }: { color: number; hat: Hat; size?: number; ghost?: boolean; flip?: boolean; className?: string }) {
   return (
-    <div className="page">
-      <div className={`card page-card ${wide ? 'wide' : ''}`}>
-        <div className="page-head">
-          <button
-            className="btn ghost"
-            onClick={() => {
-              sfx('click');
-              go(back);
-            }}
-          >
-            ← Retour
-          </button>
-          <h2>{title}</h2>
-        </div>
-        {children}
-      </div>
-    </div>
+    <img
+      className={className}
+      src={svgUrl(avatarSvg(COLORS[color]?.hex ?? '#ccc', hat, { ghost }))}
+      width={size}
+      height={size}
+      style={flip ? { transform: 'scaleX(-1)' } : undefined}
+      alt=""
+      draggable={false}
+    />
   );
-}
-
-export function Stars({ n, size = 22 }: { n: number; size?: number }) {
-  return (
-    <span className="stars" style={{ fontSize: size }}>
-      {[0, 1, 2].map((i) => (
-        <span key={i} className={i < n ? 'on' : 'off'}>
-          ★
-        </span>
-      ))}
-    </span>
-  );
-}
+});
 
 export function ErrorBox() {
   const error = useStore((s) => s.error);
   return error ? <div className="error">⚠️ {error}</div> : null;
 }
 
-export function Difficulty({ d }: { d: number }) {
-  return <span className="diff">{'🔥'.repeat(d)}</span>;
+export function Chat({ disabled, placeholder }: { disabled?: boolean; placeholder?: string }) {
+  const chat = useStore((s) => s.chat);
+  const [text, setText] = useState('');
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    box.current?.scrollTo(0, box.current.scrollHeight);
+  }, [chat]);
+  const send = () => {
+    const t = text.trim();
+    if (!t) return;
+    void net.chat(t);
+    setText('');
+  };
+  return (
+    <div className="chat">
+      <div className="chat-log" ref={box}>
+        {chat.map((m) => (
+          <div key={m.id} className={`msg ${m.from ? '' : 'sys'} ${m.ghost ? 'ghost' : ''}`}>
+            {m.ghost && '👻 '}
+            {m.from && <b style={{ color: m.color }}>{m.from} : </b>}
+            {m.text}
+          </div>
+        ))}
+      </div>
+      <div className="chat-in">
+        <input
+          value={text}
+          maxLength={160}
+          disabled={disabled}
+          placeholder={placeholder ?? 'Message…'}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            e.stopPropagation();
+            if (e.key === 'Enter') send();
+          }}
+        />
+        <button className="btn small" disabled={disabled} onClick={send}>
+          ➤
+        </button>
+      </div>
+    </div>
+  );
 }

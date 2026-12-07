@@ -1,8 +1,7 @@
 import Phaser from 'phaser';
 import { useEffect, useRef } from 'react';
-import { GameScene } from './GameScene';
+import { GameScene } from './Scene';
 
-/** Monte le canvas Phaser dans un div React et le détruit au démontage. */
 export function PhaserGame() {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -10,12 +9,11 @@ export function PhaserGame() {
     const game = new Phaser.Game({
       type: Phaser.AUTO,
       parent: ref.current,
-      backgroundColor: '#7fb069',
+      backgroundColor: '#160c26',
       scale: { mode: Phaser.Scale.RESIZE, width: '100%', height: '100%' },
-      render: { antialias: true, roundPixels: false },
       scene: [GameScene],
       banner: false,
-      input: { activePointers: 2 },
+      input: { keyboard: false, activePointers: 3 },
     });
     return () => game.destroy(true);
   }, []);

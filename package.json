@@ -1,8 +1,8 @@
 {
-  "name": "crisis-command",
+  "name": "coup-d-poele",
   "private": true,
-  "version": "0.2.0",
-  "description": "CRISIS COMMAND – jeu de stratégie 2D multijoueur (navigateur) : gérez des manifestations entre amis.",
+  "version": "1.0.0",
+  "description": "COUP D'POÊLE – jeu de bluff multijoueur cartoon (navigateur, téléphone et ordi).",
   "type": "module",
   "scripts": {
     "dev": "concurrently -k -n serveur,client \"npm:dev:server\" \"npm:dev:client\"",

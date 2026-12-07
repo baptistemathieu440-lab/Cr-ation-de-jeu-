@@ -4,5 +4,5 @@ import { setVolume } from './audio';
 import { useStore } from './store';
 import './styles.css';
 
-setVolume(useStore.getState().settings.volume);
+setVolume(useStore.getState().prefs.volume);
 createRoot(document.getElementById('root')!).render(<App />);

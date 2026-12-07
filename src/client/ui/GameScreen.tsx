@@ -1,267 +1,259 @@
-import { useEffect, useState } from 'react';
-import { missionById } from '../../shared/missions';
-import * as act from '../actions';
+import { useEffect, useRef, useState } from 'react';
+import { CORRIDORS, FIX_POINTS, MAP_H, MAP_W, ROOMS, STATIONS } from '../../shared/map';
+import { COLORS, KILL_INFO, POWER_INFO } from '../../shared/protocol';
 import { sfx } from '../audio';
 import { PhaserGame } from '../game/PhaserGame';
-import { ACHIEVEMENTS } from '../progress';
-import { session } from '../session';
-import { useStore } from '../store';
-import { Chat } from './Lobby';
-import { Stars } from './common';
-
-const fmt = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+import { doUse, killAction, powerAction } from '../game/Scene';
+import { net } from '../net';
+import { input, useStore } from '../store';
+import { Avatar, Chat } from './common';
+import { TaskModal } from './TaskGames';
 
 export function GameScreen() {
-  const start = useStore((s) => s.start);
+  const view = useStore((s) => s.view);
   const result = useStore((s) => s.result);
-  const [brief, setBrief] = useState(true);
-  if (!start) return null;
-  const m = missionById(start.missionId);
+  const reveal = useStore((s) => s.reveal);
   return (
     <div className="game">
       <PhaserGame />
-      <TopBar />
-      <Objectives />
-      <SidePanel />
-      <ActionBar />
-      <Toasts />
-      <ConnOverlay />
-      {brief && !result && (
-        <div className="overlay">
-          <div className="card brief-card">
-            <div className="emoji big">{m.emoji}</div>
-            <h2>{m.title}</h2>
-            <p>{m.briefing}</p>
-            <ul className="tips">
-              <li>🖱️ <b>Clic</b> sur un policier (anneau de votre couleur) = sélectionner son escouade · <b>glisser</b> = sélection multiple</li>
-              <li>🖱️ <b>Clic sur le sol</b> (ou clic droit) = déplacer · <b>clic sur un ⚠️</b> = interpeller</li>
-              <li>🎥 Molette = zoom · clic droit maintenu ou ZQSD/flèches = déplacer la vue · Espace = recentrer</li>
-            </ul>
-            <button className="btn big green" onClick={() => setBrief(false)} data-testid="go">
-              C’est parti !
-            </button>
-          </div>
-        </div>
-      )}
-      {result && <EndScreen />}
-    </div>
-  );
-}
-
-function TopBar() {
-  const hud = useStore((s) => s.hud);
-  const start = useStore((s) => s.start)!;
-  const mode = useStore((s) => s.mode);
-  const paused = useStore((s) => s.soloPaused);
-  const speed = useStore((s) => s.soloSpeed);
-  const m = missionById(start.missionId);
-  const tension = hud?.tension ?? 0;
-  const tcol = tension < 40 ? '#3ddc97' : tension < 65 ? '#ffb020' : '#e5383b';
-  return (
-    <div className="topbar">
-      <div className="tb-title">
-        {m.emoji} <b>{m.title}</b>
-        <small>{hud?.phase ?? '…'}</small>
-      </div>
-      <div className="tb-timer" data-testid="timer">
-        ⏱ {hud ? fmt(Math.max(0, hud.duration - hud.t)) : '--:--'}
-      </div>
-      <div className="tb-tension">
-        <span>Tension</span>
-        <div className="gauge">
-          <div style={{ width: `${tension}%`, background: tcol }} />
-        </div>
-        <b style={{ color: tcol }}>{Math.round(tension)}</b>
-        {hud && hud.riot > 0 && <span className="pill warn blink">ÉMEUTE {hud.riot}%</span>}
-      </div>
-      <div className="tb-score">
-        Score équipe <b>{hud?.teamScore ?? 0}</b>
-      </div>
-      <div className="tb-right">
-        {mode === 'solo' && (
-          <>
-            <button className="btn small" onClick={() => useStore.setState({ soloPaused: !paused })} title="Pause">
-              {paused ? '▶ Reprendre' : '❚❚ Pause'}
-            </button>
-            <button className="btn small" onClick={() => useStore.setState({ soloSpeed: speed >= 2 ? 1 : 2 })} title="Vitesse">
-              x{speed}
-            </button>
-          </>
-        )}
-        <button
-          className="btn small ghost"
-          onClick={() => {
-            if (confirm(mode === 'multi' ? 'Quitter la partie ? Vos unités seront confiées à un autre joueur.' : 'Abandonner la mission ?')) session.leave();
-          }}
-        >
-          ✖ Quitter
-        </button>
-      </div>
-    </div>
-  );
-}
-
-function Objectives() {
-  const hud = useStore((s) => s.hud);
-  if (!hud) return null;
-  return (
-    <div className="objectives">
-      {hud.objectives.map((o, i) => (
-        <div key={i} className={`obj ${o.status === 'réussi' ? 'ok' : o.status === 'échoué' ? 'ko' : ''}`}>
-          <span>{o.status === 'réussi' ? '✅' : o.status === 'échoué' ? '❌' : o.primary ? '🎯' : '⭐'}</span>
-          <span>
-            {o.label}
-            <small>{o.detail}</small>
-          </span>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-function SidePanel() {
-  const start = useStore((s) => s.start)!;
-  const lobby = useStore((s) => s.lobby);
-  const hud = useStore((s) => s.hud);
-  const myId = useStore((s) => s.myId);
-  const mode = useStore((s) => s.mode);
-  const [open, setOpen] = useState(true);
-  const players = lobby?.players ?? start.players;
-  return (
-    <div className={`side ${open ? '' : 'closed'}`}>
-      <button className="side-toggle" onClick={() => setOpen(!open)}>
-        {open ? '›' : '‹'}
-      </button>
-      {open && (
+      {view?.phase === 'play' && !result && (
         <>
-          <h4>Joueurs</h4>
-          <ul className="players small" data-testid="players">
-            {players.map((p) => {
-              const units = hud?.squads.filter((q) => q.owner === p.id).length ?? 0;
-              return (
-                <li key={p.id} className={p.connected ? '' : 'off'}>
-                  <span className="dot" style={{ background: p.color }} />
-                  <span className="pname">
-                    {p.name}
-                    {p.id === myId && ' (vous)'}
-                  </span>
-                  <span className="muted">{units}🛡️</span>
-                  <b>{hud?.scores[p.id] ?? 0}</b>
-                  {!p.connected && <span className="pill warn">⚡</span>}
-                </li>
-              );
-            })}
-          </ul>
-          <MyUnits />
-          {mode === 'multi' && (
-            <>
-              <h4>Discussion</h4>
-              <Chat compact />
-            </>
-          )}
+          <TopHud />
+          <Actions />
+          <Joystick />
+          <MiniMap />
+          <SabMenu />
         </>
       )}
+      <Toasts />
+      <TaskModal />
+      {view?.phase === 'meeting' && !result && <Meeting />}
+      {view?.phase === 'eject' && !result && <Eject />}
+      {reveal && <RoleReveal />}
+      {result && <EndScreen />}
+      <ConnOverlay />
     </div>
   );
 }
 
-function MyUnits() {
-  const hud = useStore((s) => s.hud);
-  const myId = useStore((s) => s.myId);
-  const selS = useStore((s) => s.selSquads);
-  const selV = useStore((s) => s.selVehicles);
-  const select = useStore((s) => s.select);
-  if (!hud) return null;
-  const squads = hud.squads.filter((q) => q.owner === myId);
-  const vehicles = hud.vehicles.filter((v) => v.owner === myId);
-  const act2 = { aucune: '', dialogue: '💬', repousser: '✋' };
+const pname = (id: string) => useStore.getState().start?.players.find((p) => p.id === id);
+
+function TopHud() {
+  const view = useStore((s) => s.view)!;
+  const start = useStore((s) => s.start)!;
+  const [open, setOpen] = useState(() => window.innerHeight > 560);
+  const frite = start.role === 'frite';
   return (
     <>
-      <h4>Mes unités</h4>
-      <div className="units" data-testid="my-units">
-        {squads.map((q, i) => (
-          <button
-            key={q.id}
-            className={`unit ${selS.includes(q.id) ? 'sel' : ''}`}
-            onClick={(e) => {
-              select([q.id], [], e.shiftKey);
-              sfx('select');
-            }}
-          >
-            <span className="k">{i + 1}</span>🛡️ {q.name}
-            <small>
-              {q.size}/5 · {q.mode === 'ligne' ? 'ligne' : 'groupe'} {act2[q.action]}
-            </small>
-          </button>
-        ))}
-        {vehicles.map((v) => (
-          <button
-            key={`v${v.id}`}
-            className={`unit ${selV.includes(v.id) ? 'sel' : ''}`}
-            onClick={(e) => {
-              select([], [v.id], e.shiftKey);
-              sfx('select');
-            }}
-          >
-            {v.kind === 'canon' ? '💦' : '🚐'} {v.name}
-            <small>{v.kind === 'canon' ? `eau ${v.water}%` : `${v.detainees} interpellé(s)`}</small>
-          </button>
-        ))}
-        {!squads.length && !vehicles.length && <div className="muted small">Aucune unité.</div>}
+      <div className="hud-left">
+        <div className={`role-chip ${frite ? 'frite' : ''}`} onClick={() => setOpen(!open)}>
+          {!view.me.alive ? '👻 Fantôme' : frite ? '🍟 Frite Masquée' : start.training ? '🥔 Entraînement' : '🥔 Patate'}
+          {start.power && view.me.alive && <span className="pw">{POWER_INFO[start.power].icon}</span>}
+          <span className="caret">{open ? '▾' : '▸'}</span>
+        </div>
+        {open && (
+          <div className="tasks" data-testid="tasks">
+            {frite ? (
+              <p className="small">
+                Élimine les patates sans te faire voir.
+                {start.mates.length > 0 && <> Complice : <b>{start.mates.map((m) => pname(m)?.name).join(', ')}</b> (nom en rouge).</>}
+                <br />
+                <i>Fausses tâches pour faire semblant :</i>
+              </p>
+            ) : !view.me.alive ? (
+              <p className="small">Tu es un fantôme : finis tes tâches pour aider ton équipe ! Tu peux traverser les murs.</p>
+            ) : null}
+            {start.tasks.map((id) => (
+              <div key={id} className={`task-line ${view.me.done.includes(id) ? 'done' : ''}`}>
+                {view.me.done.includes(id) ? '✅' : '⬜'} {STATIONS[id].name}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+      <div className="hud-top">
+        <div className="taskbar" title="Préparation du banquet">
+          <span>🍽️ Banquet</span>
+          <div className="tb">
+            <div style={{ width: `${view.bar * 100}%` }} />
+          </div>
+        </div>
+        {view.lights && <div className="alert">💡 Lumières coupées ! → ⚡ Compteur électrique</div>}
+        {view.fire > 0 && (
+          <div className="alert fire" data-testid="fire">
+            🔥 INCENDIE {view.fire}s ! Éteindre : {FIX_POINTS.filter((f) => f.kind === 'feu').map((f) => `${view.fixed.includes(f.id) ? '✅' : '🧯'} ${f.name}`).join(' · ')}
+          </div>
+        )}
       </div>
     </>
   );
 }
 
-function ActionBar() {
-  const hud = useStore((s) => s.hud);
-  const selS = useStore((s) => s.selSquads);
-  const selV = useStore((s) => s.selVehicles);
-  const arrestMode = useStore((s) => s.arrestMode);
-  const squads = hud?.squads.filter((q) => selS.includes(q.id)) ?? [];
-  const vehicles = hud?.vehicles.filter((v) => selV.includes(v.id)) ?? [];
-  const all = (f: (q: (typeof squads)[number]) => boolean) => squads.length > 0 && squads.every(f);
-  const hasCanon = vehicles.some((v) => v.kind === 'canon');
+function Actions() {
+  const near = useStore((s) => s.near);
+  const view = useStore((s) => s.view)!;
+  const start = useStore((s) => s.start)!;
+  const frite = start.role === 'frite' && view.me.alive;
+  const me = view.me;
+  const power = start.power && view.me.alive ? POWER_INFO[start.power] : null;
+  const powerReady = start.power === 'flair' ? !me.powerUsed : start.power === 'bouclier' ? me.shield : me.powerCd <= 0;
   return (
-    <div className="actionbar">
-      <div className="ab-info">
-        {squads.length || vehicles.length ? (
-          <>
-            <b>{[...squads.map((q) => q.name), ...vehicles.map((v) => v.name)].join(', ')}</b>
-            <small>Clic sur le sol pour déplacer</small>
-          </>
-        ) : (
-          <>
-            <b>Aucune sélection</b>
-            <small>Cliquez sur vos policiers · Tab = tout</small>
-          </>
-        )}
-      </div>
-      <div className="ab-group">
-        <Btn k="L" on={all((q) => q.mode === 'ligne')} dis={!squads.length} onClick={() => act.setMode('ligne')} label="Ligne" icon="🧱" tip="Formation en ligne : bloque le passage" />
-        <Btn k="G" on={all((q) => q.mode === 'groupe')} dis={!squads.length} onClick={() => act.setMode('groupe')} label="Groupe" icon="👥" tip="Groupe compact et mobile" />
-      </div>
-      <div className="ab-group">
-        <Btn k="F" on={all((q) => q.action === 'dialogue')} dis={!squads.length} onClick={() => act.setAction('dialogue')} label="Dialoguer" icon="💬" tip="Calme la foule autour de l’escouade" />
-        <Btn k="R" on={all((q) => q.action === 'repousser')} dis={!squads.length} onClick={() => act.setAction('repousser')} label="Repousser" icon="✋" tip="Fait reculer la foule devant l’escouade (énerve un peu)" />
-        <Btn k="E" on={arrestMode} dis={!squads.length} onClick={act.toggleArrest} label="Interpeller" icon="🚔" tip="Puis cliquez sur un manifestant (⚠️ = fauteur de troubles)" />
-        <Btn k="X" on={false} dis={!squads.length} onClick={() => act.setAction('aucune')} label="Stop" icon="✋🏻" tip="Arrête l’action en cours" />
-      </div>
-      <div className="ab-group">
-        <Btn k="H" on={false} dis={!vehicles.length} onClick={act.siren} label="Sirène" icon="🚨" tip="Disperse les curieux… et énerve un peu" />
-        <Btn k="C" on={false} dis={!hasCanon} onClick={act.spray} label="Arroser" icon="💦" tip="Canon à eau (consomme de l’eau)" />
-      </div>
+    <div className="actions">
+      {power && start.power !== 'bouclier' && (
+        <button className={`act power ${powerReady && (start.power !== 'flair' || near.sniff) ? '' : 'off'}`} onPointerDown={() => powerAction(near)} data-testid="power">
+          <span className="i">{power.icon}</span>
+          <span>{me.powerOn > 0 ? `${me.powerOn}s` : start.power === 'flair' ? (me.powerUsed ? 'Utilisé' : 'Renifler') : me.powerCd > 0 ? `${me.powerCd}s` : power.name.split(' ')[0]}</span>
+          <kbd>C</kbd>
+        </button>
+      )}
+      {power && start.power === 'bouclier' && (
+        <div className={`act power passive ${me.shield ? '' : 'off'}`}>
+          <span className="i">🛡️</span>
+          <span>{me.shield ? 'Protégé' : 'Brisé'}</span>
+        </div>
+      )}
+      {frite && (
+        <button className={`act sab ${me.sabCd > 0 || view.lights || view.fire > 0 ? 'off' : ''}`} onPointerDown={() => useStore.setState({ sabMenu: !useStore.getState().sabMenu })}>
+          <span className="i">💥</span>
+          <span>{me.sabCd > 0 ? `${me.sabCd}s` : 'Saboter'}</span>
+          <kbd>X</kbd>
+        </button>
+      )}
+      {frite && (
+        <button className={`act kill ${near.kill && me.killCd <= 0 ? '' : 'off'}`} onPointerDown={() => near.kill && me.killCd <= 0 && killAction(near.kill)} data-testid="kill">
+          <span className="i">🍳</span>
+          <span>{me.killCd > 0 ? `${me.killCd}s` : 'Poêle !'}</span>
+          <kbd>F</kbd>
+        </button>
+      )}
+      <button className={`act report ${near.report ? '' : 'off'}`} onPointerDown={() => near.report && net.act({ t: 'report', body: near.report })} data-testid="report">
+        <span className="i">📣</span>
+        <span>Signaler</span>
+        <kbd>R</kbd>
+      </button>
+      <button className={`act use ${near.use ? '' : 'off'}`} onPointerDown={() => doUse(near)} data-testid="use">
+        <span className="i">{near.use?.kind === 'bell' ? '🔔' : near.use?.kind === 'vent' ? '🚪' : near.use?.kind === 'fix' ? '🧯' : '✋'}</span>
+        <span>{near.use ? (near.use.kind === 'task' ? 'Tâche' : near.use.kind === 'bell' ? `Cloche (${me.bells})` : near.use.kind === 'vent' ? 'Placard' : near.use.label) : 'Utiliser'}</span>
+        <kbd>E</kbd>
+      </button>
+      <button className="act map" onPointerDown={() => useStore.setState({ showMap: !useStore.getState().showMap })}>
+        <span className="i">🗺️</span>
+        <span>Carte</span>
+        <kbd>Tab</kbd>
+      </button>
     </div>
   );
 }
 
-function Btn({ k, on, dis, onClick, label, icon, tip }: { k: string; on: boolean; dis: boolean; onClick: () => void; label: string; icon: string; tip: string }) {
+function SabMenu() {
+  const open = useStore((s) => s.sabMenu);
+  const view = useStore((s) => s.view)!;
+  if (!open) return null;
+  const blocked = view.me.sabCd > 0 || view.lights || view.fire > 0;
+  const go = (kind: 'lumiere' | 'feu') => {
+    net.act({ t: 'sabotage', kind });
+    useStore.setState({ sabMenu: false });
+  };
   return (
-    <button className={`abtn ${on ? 'on' : ''}`} disabled={dis} onClick={onClick} title={`${tip} [${k}]`}>
-      <span className="i">{icon}</span>
-      <span>{label}</span>
-      <kbd>{k}</kbd>
-    </button>
+    <div className="sabmenu">
+      <b>Sabotage</b>
+      <button className="btn" disabled={blocked} onClick={() => go('lumiere')}>
+        💡 Couper les lumières
+      </button>
+      <button className="btn red" disabled={blocked} onClick={() => go('feu')}>
+        🔥 Mettre le feu à la friteuse
+      </button>
+      {blocked && <small>Pas encore disponible ({view.me.sabCd}s)</small>}
+    </div>
+  );
+}
+
+function Joystick() {
+  const [touch, setTouch] = useState(false);
+  const [knob, setKnob] = useState({ x: 0, y: 0 });
+  const base = useRef<HTMLDivElement>(null);
+  const pid = useRef<number | null>(null);
+  useEffect(() => {
+    const t = () => setTouch(true);
+    window.addEventListener('touchstart', t, { once: true });
+    if (matchMedia('(pointer: coarse)').matches) setTouch(true);
+    return () => {
+      window.removeEventListener('touchstart', t);
+      input.jx = 0;
+      input.jy = 0;
+    };
+  }, []);
+  if (!touch) return null;
+  const R = 55;
+  const moveTo = (cx: number, cy: number) => {
+    const r = base.current!.getBoundingClientRect();
+    let dx = cx - (r.left + r.width / 2), dy = cy - (r.top + r.height / 2);
+    const l = Math.hypot(dx, dy);
+    if (l > R) {
+      dx = (dx / l) * R;
+      dy = (dy / l) * R;
+    }
+    setKnob({ x: dx, y: dy });
+    input.jx = dx / R;
+    input.jy = dy / R;
+  };
+  const end = () => {
+    pid.current = null;
+    setKnob({ x: 0, y: 0 });
+    input.jx = 0;
+    input.jy = 0;
+  };
+  return (
+    <div
+      className="joy"
+      ref={base}
+      onPointerDown={(e) => {
+        pid.current = e.pointerId;
+        (e.target as HTMLElement).setPointerCapture(e.pointerId);
+        moveTo(e.clientX, e.clientY);
+      }}
+      onPointerMove={(e) => pid.current === e.pointerId && moveTo(e.clientX, e.clientY)}
+      onPointerUp={end}
+      onPointerCancel={end}
+    >
+      <div className="joy-knob" style={{ transform: `translate(${knob.x}px, ${knob.y}px)` }} />
+    </div>
+  );
+}
+
+function MiniMap() {
+  const show = useStore((s) => s.showMap);
+  const view = useStore((s) => s.view)!;
+  const start = useStore((s) => s.start)!;
+  if (!show) return null;
+  const me = view.players.find((p) => p.id === useStore.getState().myId);
+  return (
+    <div className="minimap-wrap" onPointerDown={() => useStore.setState({ showMap: false })}>
+      <svg className="minimap" viewBox={`-20 -20 ${MAP_W + 40} ${MAP_H + 40}`}>
+        {[...ROOMS, ...CORRIDORS].map((r, i) => (
+          <rect key={i} x={r.x} y={r.y} width={r.w} height={r.h} rx={8} fill="#e9dcc6" stroke="#5a3a82" strokeWidth={10} />
+        ))}
+        {[...ROOMS, ...CORRIDORS].map((r, i) => (
+          <rect key={`f${i}`} x={r.x} y={r.y} width={r.w} height={r.h} rx={8} fill="#e9dcc6" />
+        ))}
+        {ROOMS.map((r) => (
+          <text key={r.id} x={r.x + r.w / 2} y={r.y + r.h / 2} textAnchor="middle" fontSize={34} fontWeight={700} fill="#5a3a82">
+            {r.name}
+          </text>
+        ))}
+        {start.tasks
+          .filter((id) => !view.me.done.includes(id))
+          .map((id) => (
+            <circle key={id} cx={STATIONS[id].x} cy={STATIONS[id].y} r={22} fill="#ffd60a" stroke="#3b2458" strokeWidth={6} />
+          ))}
+        {(view.lights || view.fire > 0) &&
+          FIX_POINTS.filter((f) => (f.kind === 'lumiere' ? view.lights : view.fire > 0 && !view.fixed.includes(f.id))).map((f) => (
+            <circle key={f.id} cx={f.x} cy={f.y} r={30} fill="#ff3b3b" className="blink" />
+          ))}
+        {me && <circle cx={me.x} cy={me.y} r={26} fill={COLORS[pname(me.id)!.color].hex} stroke="#fff" strokeWidth={8} />}
+      </svg>
+      <p>🟡 tes tâches · ⚪ toi · touche pour fermer</p>
+    </div>
   );
 }
 
@@ -276,9 +268,9 @@ function Toasts() {
   return (
     <div className="toasts">
       {toasts
-        .filter((t) => now - t.at < 6000)
+        .filter((t) => now - t.at < 5500)
         .map((t) => (
-          <div key={t.id} className={`toast ${t.level}`}>
+          <div key={t.id} className="toast">
             {t.text}
           </div>
         ))}
@@ -286,113 +278,192 @@ function Toasts() {
   );
 }
 
-function ConnOverlay() {
-  const conn = useStore((s) => s.conn);
-  const mode = useStore((s) => s.mode);
-  if (mode !== 'multi' || conn === 'ok') return null;
+function RoleReveal() {
+  const start = useStore((s) => s.start)!;
+  const myId = useStore((s) => s.myId);
+  const me = start.players.find((p) => p.id === myId)!;
+  const frite = start.role === 'frite';
   return (
-    <div className="overlay">
-      <div className="card center">
-        {conn === 'reconnexion' ? (
-          <>
-            <h2>📡 Connexion perdue</h2>
-            <p>Reconnexion automatique en cours… Vos unités vous attendent (2 minutes).</p>
-          </>
-        ) : (
-          <>
-            <h2>❌ Impossible de reprendre la partie</h2>
-            <p>La partie n’existe plus ou le délai est dépassé.</p>
-            <button className="btn big" onClick={() => session.leave()}>
-              Retour au menu
-            </button>
-          </>
-        )}
+    <div className={`overlay reveal ${frite ? 'frite' : ''}`} onPointerDown={() => useStore.setState({ reveal: false })} data-testid="reveal">
+      <div className="reveal-box">
+        <p>Tu es…</p>
+        <h1>{start.training ? 'EN ENTRAÎNEMENT' : frite ? 'UNE FRITE MASQUÉE' : 'UNE PATATE'}</h1>
+        <div className="reveal-crew">
+          <Avatar color={me.color} hat={me.hat} size={140} />
+          {frite &&
+            start.mates.map((m) => {
+              const p = pname(m)!;
+              return <Avatar key={m} color={p.color} hat={p.hat} size={110} />;
+            })}
+        </div>
+        <p className="reveal-goal">
+          {start.training
+            ? 'Fais tes tâches pour apprendre la carte.'
+            : frite
+              ? `Élimine les patates sans te faire démasquer. ${start.mates.length ? `Ta complice : ${start.mates.map((m) => pname(m)?.name).join(', ')}` : ''}`
+              : `Fais tes tâches et démasque les Frites ! Ton pouvoir : ${start.power ? `${POWER_INFO[start.power].icon} ${POWER_INFO[start.power].name}` : '—'}`}
+        </p>
       </div>
+    </div>
+  );
+}
+
+function Meeting() {
+  const view = useStore((s) => s.view)!;
+  const start = useStore((s) => s.start)!;
+  const myId = useStore((s) => s.myId);
+  const [pick, setPick] = useState<string | null>(null);
+  const m = view.meeting!;
+  const caller = pname(m.caller);
+  const body = m.body ? pname(m.body) : null;
+  const canVote = m.stage === 'vote' && view.me.alive && !m.myVote;
+  const vote = (target: string) => {
+    net.act({ t: 'vote', target });
+    sfx('vote');
+    setPick(null);
+  };
+  return (
+    <div className="overlay meeting" data-testid="meeting">
+      <div className="meeting-box">
+        <header>
+          <h2>{body ? `🚨 ${caller?.name} a retrouvé ${body.name} !` : `🔔 ${caller?.name} sonne la cloche !`}</h2>
+          <div className={`timer ${m.stage}`}>
+            {m.stage === 'discussion' ? `Discussion : ${m.left}s` : `Vote : ${m.left}s`}
+          </div>
+        </header>
+        <div className="meeting-main">
+          <div className="votes">
+            {start.players.map((p) => {
+              const dead = !view.alive.includes(p.id);
+              const voted = m.voted.includes(p.id);
+              const sel = pick === p.id;
+              return (
+                <button
+                  key={p.id}
+                  className={`vote-card ${dead ? 'dead' : ''} ${sel ? 'sel' : ''} ${m.myVote === p.id ? 'mine' : ''}`}
+                  disabled={!canVote || dead}
+                  onClick={() => setPick(sel ? null : p.id)}
+                  data-testid={`vote-${p.name}`}
+                >
+                  <Avatar color={p.color} hat={p.hat} size={52} ghost={dead} />
+                  <span className="pname">
+                    {p.name}
+                    {p.id === myId && ' (toi)'}
+                  </span>
+                  {dead && <span className="x">💀</span>}
+                  {voted && !dead && <span className="pill">a voté ✓</span>}
+                  {sel && (
+                    <span
+                      className="confirm"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        vote(p.id);
+                      }}
+                    >
+                      ✔ Voter
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+          <div className="meeting-chat">
+            <Chat disabled={!view.me.alive && false} placeholder={view.me.alive ? 'Qui est suspect ?' : 'Les fantômes parlent entre eux…'} />
+          </div>
+        </div>
+        <footer>
+          {m.stage === 'discussion' ? (
+            <p>Discutez ! Le vote commence dans {m.left}s.</p>
+          ) : view.me.alive ? (
+            m.myVote ? (
+              <p>✔ Vote enregistré {m.myVote === 'skip' ? '(passer)' : `contre ${pname(m.myVote)?.name}`}. On attend les autres…</p>
+            ) : (
+              <button className="btn" onClick={() => vote('skip')} data-testid="skip">
+                🤷 Passer (ne pas voter)
+              </button>
+            )
+          ) : (
+            <p>👻 Les fantômes ne votent pas.</p>
+          )}
+        </footer>
+      </div>
+    </div>
+  );
+}
+
+function Eject() {
+  const e = useStore((s) => s.view)!.eject!;
+  const p = e.id ? pname(e.id) : null;
+  return (
+    <div className="overlay eject" data-testid="eject">
+      <div className="stars" />
+      {p && (
+        <div className="flying">
+          <Avatar color={p.color} hat={p.hat} size={120} />
+        </div>
+      )}
+      <h2 className="eject-text">{e.text}</h2>
     </div>
   );
 }
 
 function EndScreen() {
   const r = useStore((s) => s.result)!;
-  const reward = useStore((s) => s.reward);
-  const mode = useStore((s) => s.mode);
-  const lobby = useStore((s) => s.lobby);
   const myId = useStore((s) => s.myId);
-  const ranking = [...r.players].sort((a, b) => b.score - a.score);
+  const me = r.players.find((p) => p.id === myId);
+  const won = me && me.role === r.winner;
+  const sorted = [...r.players].sort((a, b) => b.score - a.score);
   return (
-    <div className="overlay">
-      <div className="card end-card" data-testid="end">
-        <h2 className={r.success ? 'win' : 'lose'}>{r.success ? '🎉 Mission réussie !' : '💥 Mission échouée'}</h2>
-        <p className="muted">{r.reason}</p>
-        <Stars n={r.stars} size={42} />
-        <div className="end-score">
-          Score <b>{r.score}</b>
-        </div>
-        <div className="end-grid">
-          <div>
-            <h4>Objectifs</h4>
-            {r.objectives.map((o, i) => (
-              <div key={i} className={`obj ${o.status === 'réussi' ? 'ok' : 'ko'}`}>
-                {o.status === 'réussi' ? '✅' : '❌'} {o.label} <small>{o.detail}</small>
-              </div>
-            ))}
-            <h4>Statistiques</h4>
-            <div className="stats">
-              <span>Tension moy. {r.stats.avgTension}</span>
-              <span>Interpellations {r.stats.arrests}</span>
-              <span>Erreurs {r.stats.wrongArrests}</span>
-              <span>Blessés {r.stats.injuries}</span>
-              <span>Vitrines {r.stats.shopDamage}%</span>
+    <div className={`overlay end ${r.winner}`} data-testid="end">
+      <div className="end-box">
+        <h1>{r.training ? 'Entraînement terminé !' : r.winner === 'patate' ? '🥔 LES PATATES GAGNENT !' : '🍟 LES FRITES MASQUÉES GAGNENT !'}</h1>
+        {!r.training && <h3 className={won ? 'win' : 'lose'}>{won ? 'Victoire ! 🎉' : 'Défaite… 😵'}</h3>}
+        <p>{r.reason}</p>
+        <div className="end-list">
+          {sorted.map((p, i) => (
+            <div key={p.id} className={`end-row ${p.role} ${p.id === myId ? 'me' : ''}`}>
+              <span className="rank">{['🥇', '🥈', '🥉'][i] ?? i + 1}</span>
+              <Avatar color={p.color} hat={p.hat} size={44} ghost={!p.alive} />
+              <span className="pname">{p.name}</span>
+              <span className="role">{p.role === 'frite' ? '🍟 Frite' : '🥔 Patate'}</span>
+              <span className="muted small">{p.role === 'frite' ? `${p.kills} ${KILL_INFO.poele.icon}` : `${p.tasks} ✅`}</span>
+              <b>{p.score} pts</b>
             </div>
-          </div>
-          <div>
-            <h4>Podium</h4>
-            <ol className="podium">
-              {ranking.map((p, i) => (
-                <li key={p.id} className={p.id === myId ? 'me' : ''}>
-                  <span>{['🥇', '🥈', '🥉'][i] ?? `${i + 1}.`}</span>
-                  <span className="dot" style={{ background: p.color }} />
-                  <span className="pname">{p.name}</span>
-                  <b>{p.score}</b>
-                  <small>
-                    {p.arrests} interp. · {p.wrongArrests} erreur(s) · {p.calmSeconds}s de dialogue
-                  </small>
-                </li>
-              ))}
-            </ol>
-            {reward && (
-              <div className="reward">
-                +{reward.xp} XP
-                {reward.unlocked.map((id) => {
-                  const a = ACHIEVEMENTS.find((x) => x.id === id);
-                  return a ? (
-                    <div key={id} className="ach-new">
-                      {a.icon} Succès débloqué : <b>{a.title}</b>
-                    </div>
-                  ) : null;
-                })}
-              </div>
-            )}
-          </div>
+          ))}
         </div>
-        <div className="end-actions">
-          {mode === 'solo' ? (
-            <button className="btn big green" onClick={() => session.startSolo(r.missionId)}>
-              🔁 Rejouer
-            </button>
-          ) : lobby?.hostId === myId ? (
-            <button className="btn big green" onClick={() => session.backToLobby()}>
-              🔁 Retour au salon
-            </button>
-          ) : (
-            <button className="btn big green" onClick={() => useStore.setState({ screen: 'lobby', result: null, hud: null })}>
-              🔁 Retour au salon
-            </button>
-          )}
-          <button className="btn big ghost" onClick={() => session.leave()}>
+        <div className="row">
+          <button className="btn big yellow" onClick={() => net.backToLobby()} data-testid="again">
+            🔁 Rejouer (salon)
+          </button>
+          <button className="btn big ghost" onClick={() => net.leave()}>
             🏠 Menu
           </button>
         </div>
+      </div>
+    </div>
+  );
+}
+
+function ConnOverlay() {
+  const conn = useStore((s) => s.conn);
+  if (conn === 'ok') return null;
+  return (
+    <div className="overlay">
+      <div className="card center">
+        {conn === 'reconnexion' ? (
+          <>
+            <h2>📡 Connexion perdue…</h2>
+            <p>Reconnexion automatique. Ta patate t’attend (90 s) !</p>
+          </>
+        ) : (
+          <>
+            <h2>😢 Impossible de revenir</h2>
+            <p>La partie n’existe plus.</p>
+            <button className="btn big yellow" onClick={() => net.leave()}>
+              Menu
+            </button>
+          </>
+        )}
       </div>
     </div>
   );
