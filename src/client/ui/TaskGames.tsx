@@ -1,15 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { STATIONS, type TaskType } from '../../shared/map';
+import type { TaskType } from '../../shared/map';
 import { sfx } from '../audio';
 import { net } from '../net';
-import { useStore } from '../store';
+import { curMap, useStore } from '../store';
 
 /** Mini-jeux des tâches : courts (5-15 s), jouables au doigt ou à la souris. */
 export function TaskModal() {
   const task = useStore((s) => s.task);
   const role = useStore((s) => s.start?.role);
   if (task === null) return null;
-  const st = STATIONS[task];
+  const st = curMap().stations[task];
   const close = () => useStore.setState({ task: null });
   const done = () => {
     if (role === 'patate') net.act({ t: 'task', station: task });

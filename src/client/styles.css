@@ -262,3 +262,9 @@ h1, h2, h3, h4, p { margin: 0; }
   .meeting-box { padding: 8px; }
   .vote-card { min-height: 50px; }
 }
+.maps { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 4px; }
+.map-card { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 2px; padding: 8px; border: 3px solid var(--ink); border-radius: 14px; background: #fff; font-family: inherit; cursor: pointer; }
+.map-card.on { background: var(--yellow); box-shadow: 0 4px 0 var(--ink); }
+.map-card .map-emoji { font-size: 28px; line-height: 1; }
+.map-card small { font-size: 11px; opacity: 0.75; line-height: 1.15; }
+@media (max-height: 560px) { .map-card small { display: none; } .map-card .map-emoji { font-size: 20px; } }

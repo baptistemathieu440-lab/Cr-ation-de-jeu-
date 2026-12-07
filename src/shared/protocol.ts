@@ -34,6 +34,7 @@ export const KILL_INFO: Record<KillStyle, { icon: string; verb: string }> = {
 };
 
 export interface Settings {
+  map: string;
   impostors: 1 | 2;
   killCooldown: number;
   tasks: number;
@@ -63,6 +64,7 @@ export interface ChatMessage {
 }
 
 export interface StartInfo {
+  mapId: string;
   role: Role;
   /** coéquipiers Frites (si vous en êtes une) */
   mates: string[];

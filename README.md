@@ -17,6 +17,13 @@ Les **Patates** préparent le banquet du Roi Brocoli. Parmi elles se cachent des
 - Les éliminés deviennent des **fantômes** : ils traversent les murs, finissent leurs tâches et ne parlent qu’entre fantômes.
 - Chaque patate reçoit un **pouvoir** au hasard : 🛡️ couvercle blindé, ⚡ turbo-purée, 👃 flair de chef, 📡 radar.
 
+## Cartes
+
+Le chef de la partie choisit la carte dans le salon :
+
+- 🏰 **Le Château-Cuisine** : une grande cuisine au centre et six pièces autour (trône du Roi Brocoli, cave à fromages, plonge…).
+- 🚢 **Le Bateau-Raclette** : un paquebot tout en longueur (salle des machines, pont, cale à fromages, chambre froide, cabine du capitaine…) avec de longs couloirs où il vaut mieux ne pas traîner seul.
+
 ## Commandes
 
 | Action | Ordinateur | Téléphone |
@@ -62,7 +69,6 @@ tests/        Vitest : règles + multijoueur réel
 
 ## Limites connues
 
-- Une seule carte pour l’instant.
 - On ne peut pas rejoindre une manche déjà commencée (on attend la suivante dans le salon).
 - Pas de chat vocal : on discute par écrit pendant les réunions (ou à voix haute si vous êtes dans la même salle !).
 - Si le serveur redémarre, les parties en cours sont perdues.

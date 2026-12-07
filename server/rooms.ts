@@ -3,6 +3,7 @@ import type { Server, Socket } from 'socket.io';
 import {
   COLORS, HATS, MAX_PLAYERS, MIN_PLAYERS, sanitizeName, type Action, type ChatMessage, type Hat, type LobbyState, type Settings,
 } from '../src/shared/protocol';
+import { MAPS } from '../src/shared/map';
 import { randomSeed } from '../src/shared/rng';
 import { DT, Game } from './game';
 
@@ -28,7 +29,7 @@ const safeAck = (a: unknown): AckFn => (typeof a === 'function' ? (a as AckFn) :
 export class Room {
   hostId = '';
   players: RP[] = [];
-  settings: Settings = { impostors: 1, killCooldown: 25, tasks: 5 };
+  settings: Settings = { map: 'chateau', impostors: 1, killCooldown: 25, tasks: 5 };
   game: Game | null = null;
   chat: ChatMessage[] = [];
   emptySince = 0;
@@ -139,6 +140,7 @@ export class Room {
   }
   setSettings(p: RP, s: Partial<Settings>) {
     if (p.id !== this.hostId || this.game || !s) return;
+    if (typeof s.map === 'string' && MAPS.some((m) => m.id === s.map)) this.settings.map = s.map;
     if (s.impostors === 1 || s.impostors === 2) this.settings.impostors = s.impostors;
     if (typeof s.killCooldown === 'number' && [15, 20, 25, 30, 40].includes(s.killCooldown)) this.settings.killCooldown = s.killCooldown;
     if (typeof s.tasks === 'number' && s.tasks >= 3 && s.tasks <= 7) this.settings.tasks = Math.round(s.tasks);

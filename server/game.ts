@@ -1,4 +1,4 @@
-import { BELL, FIX_POINTS, Grid, MAP_H, MAP_W, RANGE, SPEED, STATIONS, VENTS, VISION, placeName, spawnPoint } from '../src/shared/map';
+import { Grid, RANGE, SPEED, VISION, getMap, placeName, spawnPoint, type MapDef } from '../src/shared/map';
 import {
   KILL_INFO, type Action, type BodyView, type EndResult, type GameEvent, type Hat, type KillStyle, type Power, type PView, type Role, type Settings, type StartInfo, type View,
 } from '../src/shared/protocol';
@@ -46,7 +46,8 @@ interface GP extends GamePlayerInit {
 }
 
 export class Game {
-  readonly grid = new Grid();
+  readonly map: MapDef;
+  readonly grid: Grid;
   readonly players: GP[] = [];
   bodies: BodyView[] = [];
   phase: View['phase'] = 'play';
@@ -66,15 +67,17 @@ export class Game {
 
   constructor(init: GamePlayerInit[], readonly settings: Settings, seed: number) {
     this.rng = new Rng(seed);
+    this.map = getMap(settings.map);
+    this.grid = new Grid(this.map);
     const n = init.length;
     this.training = n < 3;
     const nImp = this.training ? 0 : Math.max(1, Math.min(settings.impostors, Math.floor((n - 1) / 2)));
     const order = this.rng.shuffle(init.map((_, i) => i));
     const frites = new Set(order.slice(0, nImp));
     init.forEach((p, i) => {
-      const sp = spawnPoint(i, n);
+      const sp = spawnPoint(this.map, i, n);
       const role: Role = frites.has(i) ? 'frite' : 'patate';
-      const tasks = this.rng.shuffle(STATIONS.map((s) => s.id)).slice(0, Math.min(STATIONS.length, settings.tasks));
+      const tasks = this.rng.shuffle(this.map.stations.map((s) => s.id)).slice(0, Math.min(this.map.stations.length, settings.tasks));
       this.players.push({
         ...p, role, alive: true, x: sp.x, y: sp.y, f: 1, moving: 0, movedAt: 0, tp: 0,
         killCd: TIMES.firstKill, powerCd: 0, powerOn: 0, powerUsed: false, power: role === 'patate' ? this.rng.pick(POWERS) : null,
@@ -127,6 +130,7 @@ export class Game {
   startInfo(id: string): StartInfo {
     const p = this.get(id)!;
     return {
+      mapId: this.map.id,
       role: p.role,
       mates: p.role === 'frite' ? this.players.filter((x) => x.role === 'frite' && x.id !== id).map((x) => x.id) : [],
       tasks: p.tasks,
@@ -186,7 +190,7 @@ export class Game {
     const speed = SPEED * (p.powerOn > 0 && p.power === 'turbo' ? 1.7 : 1) * (p.alive ? 1 : 1.2);
     const max = speed * elapsed * 1.4 + 26;
     const d = Math.hypot(x - p.x, y - p.y);
-    const ok = d <= max && (p.alive ? this.grid.fits(x, y) : x >= 0 && y >= 0 && x <= MAP_W && y <= MAP_H);
+    const ok = d <= max && (p.alive ? this.grid.fits(x, y) : x >= 0 && y >= 0 && x <= this.map.w && y <= this.map.h);
     p.movedAt = this.t;
     if (!ok) {
       p.tp++;
@@ -225,7 +229,7 @@ export class Game {
   }
 
   private task(p: GP, station: unknown) {
-    const s = STATIONS.find((x) => x.id === station);
+    const s = this.map.stations.find((x) => x.id === station);
     if (!s || p.role !== 'patate' || !p.tasks.includes(s.id) || p.done.has(s.id) || this.dist(p, s) > RANGE.use + 20) return;
     p.done.add(s.id);
     p.score += 10;
@@ -269,7 +273,7 @@ export class Game {
   }
 
   private bell(p: GP) {
-    if (!p.alive || p.bells <= 0 || this.dist(p, BELL) > RANGE.bell + 15) return;
+    if (!p.alive || p.bells <= 0 || this.dist(p, this.map.bell) > RANGE.bell + 15) return;
     if (this.fire > 0) return this.info(p.id, '🔥 Impossible de sonner la cloche pendant un incendie !');
     if (this.t - this.lastMeetingAt < TIMES.bellCd) return this.info(p.id, `⏳ La cloche se recharge (${Math.ceil(TIMES.bellCd - (this.t - this.lastMeetingAt))} s).`);
     p.bells--;
@@ -278,9 +282,9 @@ export class Game {
 
   private vent(p: GP) {
     if (p.role !== 'frite' || !p.alive || p.stun > 0) return;
-    const v = VENTS.find((x) => this.dist(p, x) <= RANGE.vent + 15);
+    const v = this.map.vents.find((x) => this.dist(p, x) <= RANGE.vent + 15);
     if (!v) return;
-    const group = VENTS.filter((x) => x.group === v.group);
+    const group = this.map.vents.filter((x) => x.group === v.group);
     const next = group[(group.indexOf(v) + 1) % group.length];
     p.x = next.x;
     p.y = next.y;
@@ -302,14 +306,14 @@ export class Game {
   }
 
   private fix(p: GP, pointId: unknown) {
-    const fp = FIX_POINTS.find((x) => x.id === pointId);
+    const fp = this.map.fixPoints.find((x) => x.id === pointId);
     if (!fp || !p.alive || this.dist(p, fp) > RANGE.fix + 20) return;
     if (fp.kind === 'lumiere' && this.lights > 0) {
       this.lights = 0;
       this.emit('all', { k: 'fixed', kind: 'lumiere' });
     } else if (fp.kind === 'feu' && this.fire > 0) {
       this.fixed.add(fp.id);
-      if (FIX_POINTS.filter((x) => x.kind === 'feu').every((x) => this.fixed.has(x.id))) {
+      if (this.map.fixPoints.filter((x) => x.kind === 'feu').every((x) => this.fixed.has(x.id))) {
         this.fire = 0;
         this.fixed.clear();
         this.emit('all', { k: 'fixed', kind: 'feu' });
@@ -392,7 +396,7 @@ export class Game {
     this.lastMeetingAt = this.t;
     const alive = this.players.filter((p) => !p.removed);
     alive.forEach((p, i) => {
-      const sp = spawnPoint(i, alive.length);
+      const sp = spawnPoint(this.map, i, alive.length);
       p.x = sp.x;
       p.y = sp.y;
       p.tp++;
@@ -508,6 +512,6 @@ export class Game {
     if (!m.body) return `🔔 ${c.name} a sonné la cloche d’urgence !`;
     const b = this.bodies.find((x) => x.id === m.body);
     const v = this.get(m.body)!;
-    return `🚨 ${c.name} a retrouvé ${v.name} ${b ? KILL_INFO[b.style].verb : 'éliminé(e)'} (${b ? placeName(b.x, b.y) : '?'}) !`;
+    return `🚨 ${c.name} a retrouvé ${v.name} ${b ? KILL_INFO[b.style].verb : 'éliminé(e)'} (${b ? placeName(this.map, b.x, b.y) : '?'}) !`;
   }
 }

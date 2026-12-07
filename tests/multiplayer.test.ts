@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { io as connect, type Socket } from 'socket.io-client';
 import { startServer } from '../server/index';
-import { STATIONS } from '../src/shared/map';
+import { getMap } from '../src/shared/map';
+const STATIONS = getMap('chateau').stations;
 import type { LobbyState, StartInfo, View } from '../src/shared/protocol';
 
 const PORT = 3998;
@@ -114,5 +115,26 @@ describe('multijoueur réel (4 connexions)', () => {
     srv.manager.sweep(Date.now() + 200_000);
     const r = await end;
     expect(r.winner).toBe('patate');
+  });
+});
+
+describe('choix de la carte', () => {
+  it('le chef choisit le Bateau-Raclette : tout le monde démarre dessus', async () => {
+    const [a, b, c] = await Promise.all([client(), client(), client()]);
+    const wa = await ask(a, 'room:create', { name: 'A' });
+    await ask(b, 'room:join', { code: wa.code, name: 'B' });
+    await ask(c, 'room:join', { code: wa.code, name: 'C' });
+    b.emit('lobby:settings', { map: 'bateau' }); // pas le chef : ignoré
+    a.emit('lobby:settings', { map: 'inconnue' }); // carte inconnue : ignorée
+    a.emit('lobby:settings', { map: 'bateau' });
+    const l = await until<LobbyState>(c, 'lobby', (x: LobbyState) => x.settings.map === 'bateau');
+    expect(l.settings.map).toBe('bateau');
+    const starts = [a, b, c].map((s) => once<StartInfo>(s, 'g:start'));
+    await ask(a, 'lobby:start');
+    const infos = await Promise.all(starts);
+    expect(infos.every((i) => i.mapId === 'bateau')).toBe(true);
+    const [v] = await until<[View]>(b, 'g:view', () => true);
+    // départ autour de la table du pont du bateau
+    expect(Math.hypot(v.me.x - 1110, v.me.y - 540)).toBeLessThan(200);
   });
 });

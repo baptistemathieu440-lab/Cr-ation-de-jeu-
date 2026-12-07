@@ -1,6 +1,6 @@
 import Phaser from 'phaser';
 import {
-  BELL, CORRIDORS, FIX_POINTS, FURNITURE, Grid, MAP_H, MAP_W, RANGE, ROOMS, SPEED, STATIONS, VENTS, VISION, type Rect,
+  Grid, RANGE, SPEED, VISION, getMap, type MapDef, type Rect,
 } from '../../shared/map';
 import { COLORS, type GameEvent, type KillStyle, type View } from '../../shared/protocol';
 import { avatarSvg, bodySvg, svgB64 } from '../avatar';
@@ -26,7 +26,9 @@ interface Other {
 }
 
 export class GameScene extends Phaser.Scene {
-  private grid = new Grid();
+  private map: MapDef = getMap(useStore.getState().start?.mapId ?? 'chateau');
+  private grid = new Grid(this.map);
+  private lastFrame = 0;
   private me!: Phaser.GameObjects.Image;
   private meLabel!: Phaser.GameObjects.Text;
   private x = 0;
@@ -82,7 +84,7 @@ export class GameScene extends Phaser.Scene {
 
     const cam = this.cameras.main;
     cam.setBackgroundColor('#160c26');
-    cam.setBounds(-200, -200, MAP_W + 400, MAP_H + 400);
+    cam.setBounds(-200, -200, this.map.w + 400, this.map.h + 400);
     this.applyZoom();
     this.scale.on('resize', this.onResize, this);
 
@@ -155,22 +157,36 @@ export class GameScene extends Phaser.Scene {
 
   // ─────────────────────────────────────────── décor
   private drawMap() {
+    const M = this.map;
     const g = this.add.graphics().setDepth(0);
-    const all: Rect[] = [...ROOMS, ...CORRIDORS];
+    const all: Rect[] = [...M.rooms, ...M.corridors];
+    if (M.id === 'bateau') {
+      // la mer tout autour du bateau
+      g.fillStyle(0x48cae4, 1).fillRect(-300, -300, M.w + 600, M.h + 600);
+      g.fillStyle(0x90e0ef, 0.6);
+      for (let y = -260; y < M.h + 300; y += 70)
+        for (let x = -280 + ((y / 70) % 2) * 60; x < M.w + 300; x += 120) g.fillRoundedRect(x, y, 46, 6, 3);
+      // coque
+      g.fillStyle(0xe63946, 1).fillRoundedRect(100, 15, 1960, 1075, { tl: 80, tr: 300, bl: 80, br: 300 });
+      g.fillStyle(0xffffff, 1).fillRect(100, 1040, 1800, 14);
+      g.fillStyle(0xa47148, 1).fillRoundedRect(122, 37, 1916, 1000, { tl: 60, tr: 280, bl: 60, br: 280 });
+      g.fillStyle(0x8b5e34, 1);
+      for (let y = 60; y < 1030; y += 34) g.fillRect(130, y, 1700, 3);
+    }
     // murs : bande sombre autour de chaque zone praticable
-    g.fillStyle(0x3b2458, 1);
+    g.fillStyle(M.wall, 1);
     for (const r of all) g.fillRoundedRect(r.x - 16, r.y - 16, r.w + 32, r.h + 32, 14);
-    g.fillStyle(0x5a3a82, 1);
+    g.fillStyle(M.wall2, 1);
     for (const r of all) g.fillRoundedRect(r.x - 10, r.y - 10, r.w + 20, r.h + 20, 10);
     // couloirs
-    for (const c of CORRIDORS) {
-      g.fillStyle(0xc9b8a3, 1).fillRect(c.x, c.y, c.w, c.h);
-      g.fillStyle(0xbfae98, 1);
+    for (const c of M.corridors) {
+      g.fillStyle(M.corridor, 1).fillRect(c.x, c.y, c.w, c.h);
+      g.fillStyle(0x000000, 0.06);
       if (c.w > c.h) for (let x = c.x; x < c.x + c.w; x += 30) g.fillRect(x, c.y, 2, c.h);
       else for (let y = c.y; y < c.y + c.h; y += 30) g.fillRect(c.x, y, c.w, 2);
     }
     // pièces en damier
-    for (const r of ROOMS) {
+    for (const r of M.rooms) {
       for (let yy = r.y; yy < r.y + r.h; yy += 40)
         for (let xx = r.x; xx < r.x + r.w; xx += 40) {
           g.fillStyle(((xx - r.x) / 40 + (yy - r.y) / 40) % 2 ? r.floor2 : r.floor, 1);
@@ -179,35 +195,44 @@ export class GameScene extends Phaser.Scene {
       // plinthe haute (effet de mur)
       g.fillStyle(0x000000, 0.12).fillRect(r.x, r.y, r.w, 10);
     }
-    // tapis rouge du trône
-    g.fillStyle(0xc9184a, 1).fillRect(990, 210, 40, 100);
-    g.fillStyle(0xffd60a, 1).fillRect(990, 210, 4, 100).fillRect(1026, 210, 4, 100);
+    if (M.id === 'chateau') {
+      // tapis rouge du trône
+      g.fillStyle(0xc9184a, 1).fillRect(990, 210, 40, 100);
+      g.fillStyle(0xffd60a, 1).fillRect(990, 210, 4, 100).fillRect(1026, 210, 4, 100);
+    } else {
+      // hublots dans les murs des pièces
+      for (const r of M.rooms)
+        for (let x = r.x + 60; x < r.x + r.w - 40; x += 120) {
+          g.fillStyle(0xcaf0f8, 1).fillCircle(x, r.y - 8, 7);
+          g.lineStyle(2, 0xffd60a, 1).strokeCircle(x, r.y - 8, 7);
+        }
+    }
 
-    for (const f of FURNITURE) this.drawFurniture(g, f);
+    for (const f of M.furniture) this.drawFurniture(g, f);
 
     // conduits / placards
-    for (const v of VENTS) {
+    for (const v of M.vents) {
       g.fillStyle(0x2b2d42, 1).fillRoundedRect(v.x - 22, v.y - 16, 44, 32, 6);
       g.lineStyle(3, 0x8d99ae, 1).strokeRoundedRect(v.x - 22, v.y - 16, 44, 32, 6);
       g.fillStyle(0x8d99ae, 1);
       for (let i = -12; i <= 12; i += 8) g.fillRect(v.x + i - 1.5, v.y - 11, 3, 22);
     }
     // postes de tâches
-    for (const s of STATIONS) {
+    for (const s of M.stations) {
       g.fillStyle(0xffffff, 0.9).fillCircle(s.x, s.y, 17);
-      g.lineStyle(3, 0x3b2458, 1).strokeCircle(s.x, s.y, 17);
+      g.lineStyle(3, M.wall, 1).strokeCircle(s.x, s.y, 17);
       this.add.text(s.x, s.y, TASK_ICON[s.type], { fontSize: '20px' }).setOrigin(0.5).setDepth(3);
     }
     // points de réparation
-    for (const fp of FIX_POINTS) {
+    for (const fp of M.fixPoints) {
       g.fillStyle(fp.kind === 'feu' ? 0xe63946 : 0xffd60a, 1).fillRoundedRect(fp.x - 14, fp.y - 18, 28, 36, 6);
-      g.lineStyle(3, 0x3b2458, 1).strokeRoundedRect(fp.x - 14, fp.y - 18, 28, 36, 6);
+      g.lineStyle(3, M.wall, 1).strokeRoundedRect(fp.x - 14, fp.y - 18, 28, 36, 6);
       this.add.text(fp.x, fp.y, fp.kind === 'feu' ? '🧯' : '⚡', { fontSize: '18px' }).setOrigin(0.5).setDepth(3);
     }
     // noms des pièces
-    for (const r of ROOMS)
+    for (const r of M.rooms)
       this.add
-        .text(r.x + r.w / 2, r.y + r.h - 18, r.name.toUpperCase(), { fontFamily: FONT, fontSize: '18px', color: '#3b2458', fontStyle: 'bold' })
+        .text(r.x + r.w / 2, r.y + r.h - 18, r.name.toUpperCase(), { fontFamily: FONT, fontSize: '18px', color: '#' + M.wall.toString(16).padStart(6, '0'), fontStyle: 'bold' })
         .setOrigin(0.5)
         .setAlpha(0.45)
         .setDepth(1);
@@ -222,6 +247,7 @@ export class GameScene extends Phaser.Scene {
         g.fillStyle(0xb07d56, 1).fillRoundedRect(f.x + 6, f.y + 6, f.w - 12, f.h - 12, 8);
         // nappe + cloche
         g.fillStyle(0xffffff, 0.85).fillRect(f.x + 20, f.y + 10, f.w - 40, f.h - 20);
+        const BELL = this.map.bell;
         g.fillStyle(0xffc300, 1).fillCircle(BELL.x, BELL.y - 2, 22);
         g.fillStyle(0xffd60a, 1).fillCircle(BELL.x - 5, BELL.y - 7, 12);
         g.lineStyle(3, 0x7a5200, 1).strokeCircle(BELL.x, BELL.y - 2, 22);
@@ -266,9 +292,33 @@ export class GameScene extends Phaser.Scene {
         g.lineStyle(3, 0xc9184a, 1).strokeRoundedRect(f.x, f.y, f.w, f.h, 10);
         for (let x = f.x + 25; x < f.x + f.w; x += 45) g.fillStyle(0xdee2e6, 1).fillCircle(x, f.y + f.h / 2, 12);
         // trône du Roi Brocoli
-        g.fillStyle(0xffc300, 1).fillRoundedRect(985, 72, 50, 52, 10);
-        g.fillStyle(0x2d6a4f, 1).fillCircle(1010, 88, 16).fillCircle(998, 80, 10).fillCircle(1022, 80, 10);
+        if (this.map.id === 'chateau') {
+          g.fillStyle(0xffc300, 1).fillRoundedRect(985, 72, 50, 52, 10);
+          g.fillStyle(0x2d6a4f, 1).fillCircle(1010, 88, 16).fillCircle(998, 80, 10).fillCircle(1022, 80, 10);
+        }
         break;
+      case 'moteur': {
+        const cx = f.x + f.w / 2, cy = f.y + f.h / 2;
+        g.fillStyle(0x495057, 1).fillRoundedRect(f.x, f.y, f.w, f.h, 14);
+        g.fillStyle(0x6c757d, 1).fillCircle(cx, cy, f.w / 2 - 12);
+        g.lineStyle(6, 0xadb5bd, 1).strokeCircle(cx, cy, f.w / 2 - 12);
+        g.fillStyle(0xffd60a, 1);
+        for (let a = 0; a < 6; a++) g.fillCircle(cx + Math.cos((a * Math.PI) / 3) * 28, cy + Math.sin((a * Math.PI) / 3) * 28, 7);
+        g.fillStyle(0x343a40, 1).fillCircle(cx, cy, 12);
+        g.fillStyle(0xadb5bd, 1).fillRect(f.x + f.w - 18, f.y - 22, 14, 26); // cheminée
+        break;
+      }
+      case 'barre': {
+        // la barre (gouvernail) du capitaine
+        const cx = f.x + f.w / 2, cy = f.y + f.h / 2;
+        g.lineStyle(6, 0x7f5539, 1).strokeCircle(cx, cy, f.w / 2 - 6);
+        for (let a = 0; a < 8; a++) {
+          const c = Math.cos((a * Math.PI) / 4), s = Math.sin((a * Math.PI) / 4);
+          g.lineStyle(5, 0x9c6644, 1).lineBetween(cx, cy, cx + c * (f.w / 2 + 4), cy + s * (f.w / 2 + 4));
+        }
+        g.fillStyle(0xffc300, 1).fillCircle(cx, cy, 8);
+        break;
+      }
       case 'panneau':
         g.fillStyle(0x495057, 1).fillRect(f.x, f.y, f.w, f.h);
         for (let x = f.x + 10; x < f.x + f.w - 10; x += 24) g.fillStyle(x % 48 ? 0x38b000 : 0xffd60a, 1).fillCircle(x, f.y + f.h / 2, 5);
@@ -382,8 +432,13 @@ export class GameScene extends Phaser.Scene {
   update(time: number, delta: number) {
     const v = this.view;
     const st = useStore.getState();
+    // temps réel écoulé (le delta de Phaser est lissé et sous-estime le temps sur les appareils lents)
+    const now = performance.now();
+    const realDelta = this.lastFrame ? now - this.lastFrame : delta;
+    this.lastFrame = now;
     if (!v || !st.start) return;
-    const dt = Math.min(0.1, delta / 1000);
+    delta = Math.min(100, realDelta);
+    const dt = delta / 1000;
     const myId = st.myId;
     const ghost = !v.me.alive;
 
@@ -405,8 +460,8 @@ export class GameScene extends Phaser.Scene {
       const speed = SPEED * (st.start.power === 'turbo' && v.me.powerOn > 0 ? 1.7 : 1) * (ghost ? 1.2 : 1);
       const dx = mx * speed * k * dt, dy = my * speed * k * dt;
       if (ghost) {
-        this.x = Phaser.Math.Clamp(this.x + dx, 0, MAP_W);
-        this.y = Phaser.Math.Clamp(this.y + dy, 0, MAP_H);
+        this.x = Phaser.Math.Clamp(this.x + dx, 0, this.map.w);
+        this.y = Phaser.Math.Clamp(this.y + dy, 0, this.map.h);
       } else {
         const r = this.grid.move(this.x, this.y, dx, dy);
         this.x = r.x;
@@ -448,11 +503,11 @@ export class GameScene extends Phaser.Scene {
     if (st.start.role === 'patate' || st.start.role === 'frite')
       for (const sid of st.start.tasks) {
         if (v.me.done.includes(sid)) continue;
-        const s = STATIONS[sid];
+        const s = this.map.stations[sid];
         g.lineStyle(4, 0xffd60a, 0.5 + pulse * 0.5).strokeCircle(s.x, s.y, 24 + pulse * 5);
       }
     if (v.lights || v.fire > 0)
-      for (const fp of FIX_POINTS) {
+      for (const fp of this.map.fixPoints) {
         if ((fp.kind === 'lumiere' && !v.lights) || (fp.kind === 'feu' && (v.fire <= 0 || v.fixed.includes(fp.id)))) continue;
         g.lineStyle(5, 0xff3b3b, 0.5 + pulse * 0.5).strokeCircle(fp.x, fp.y, 28 + pulse * 8);
       }
@@ -491,16 +546,16 @@ export class GameScene extends Phaser.Scene {
     const alive = v.me.alive;
     // utiliser : réparation > tâche > cloche > conduit
     if (alive && (v.lights || v.fire > 0)) {
-      const fp = FIX_POINTS.find((x) => d(x) <= RANGE.fix && ((x.kind === 'lumiere' && v.lights) || (x.kind === 'feu' && v.fire > 0 && !v.fixed.includes(x.id))));
+      const fp = this.map.fixPoints.find((x) => d(x) <= RANGE.fix && ((x.kind === 'lumiere' && v.lights) || (x.kind === 'feu' && v.fire > 0 && !v.fixed.includes(x.id))));
       if (fp) near.use = { kind: 'fix', id: fp.id, label: fp.kind === 'feu' ? 'Éteindre' : 'Réparer' };
     }
     if (!near.use) {
-      const t = s.tasks.map((id) => STATIONS[id]).find((x) => !v.me.done.includes(x.id) && d(x) <= RANGE.use);
+      const t = s.tasks.map((id) => this.map.stations[id]).find((x) => !v.me.done.includes(x.id) && d(x) <= RANGE.use);
       if (t) near.use = { kind: 'task', id: t.id, label: t.name };
     }
-    if (!near.use && alive && d(BELL) <= RANGE.bell) near.use = { kind: 'bell', id: 0, label: 'Cloche d’urgence' };
+    if (!near.use && alive && d(this.map.bell) <= RANGE.bell) near.use = { kind: 'bell', id: 0, label: 'Cloche d’urgence' };
     if (!near.use && alive && s.role === 'frite') {
-      const vent = VENTS.find((x) => d(x) <= RANGE.vent);
+      const vent = this.map.vents.find((x) => d(x) <= RANGE.vent);
       if (vent) near.use = { kind: 'vent', id: vent.id, label: 'Placard secret' };
     }
     if (alive) {
@@ -526,7 +581,7 @@ export class GameScene extends Phaser.Scene {
 
   /** pour les tests automatisés : itinéraire (parcours en largeur sur une grille de 20 px) */
   debugPath(tx: number, ty: number) {
-    const C = 20, cols = Math.ceil(MAP_W / C), rows = Math.ceil(MAP_H / C);
+    const C = 20, cols = Math.ceil(this.map.w / C), rows = Math.ceil(this.map.h / C);
     const idx = (x: number, y: number) => y * cols + x;
     const sx = Math.floor(this.x / C), sy = Math.floor(this.y / C), gx = Math.floor(tx / C), gy = Math.floor(ty / C);
     const prev = new Int32Array(cols * rows).fill(-1);

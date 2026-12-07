@@ -1,5 +1,5 @@
 import { io, type Socket } from 'socket.io-client';
-import { STATIONS } from '../shared/map';
+import { getMap } from '../shared/map';
 import { KILL_INFO, sanitizeName, type Action, type ChatMessage, type EndResult, type GameEvent, type LobbyState, type Settings, type StartInfo, type View } from '../shared/protocol';
 import { sfx } from './audio';
 import { gameEvents, useStore, viewListeners } from './store';
@@ -143,7 +143,7 @@ class Net {
         break;
       case 'task':
         sfx('ok');
-        st.toast(`✅ ${STATIONS[e.station].name} : fait !`);
+        st.toast(`✅ ${getMap(st.start?.mapId ?? 'chateau').stations[e.station].name} : fait !`);
         break;
     }
   }

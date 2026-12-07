@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { CORRIDORS, FIX_POINTS, MAP_H, MAP_W, ROOMS, STATIONS } from '../../shared/map';
 import { COLORS, KILL_INFO, POWER_INFO } from '../../shared/protocol';
 import { sfx } from '../audio';
 import { PhaserGame } from '../game/PhaserGame';
 import { doUse, killAction, powerAction } from '../game/Scene';
 import { net } from '../net';
-import { input, useStore } from '../store';
+import { curMap, input, useStore } from '../store';
 import { Avatar, Chat } from './common';
 import { TaskModal } from './TaskGames';
 
@@ -65,7 +64,7 @@ function TopHud() {
             ) : null}
             {start.tasks.map((id) => (
               <div key={id} className={`task-line ${view.me.done.includes(id) ? 'done' : ''}`}>
-                {view.me.done.includes(id) ? '✅' : '⬜'} {STATIONS[id].name}
+                {view.me.done.includes(id) ? '✅' : '⬜'} {curMap().stations[id].name}
               </div>
             ))}
           </div>
@@ -81,7 +80,7 @@ function TopHud() {
         {view.lights && <div className="alert">💡 Lumières coupées ! → ⚡ Compteur électrique</div>}
         {view.fire > 0 && (
           <div className="alert fire" data-testid="fire">
-            🔥 INCENDIE {view.fire}s ! Éteindre : {FIX_POINTS.filter((f) => f.kind === 'feu').map((f) => `${view.fixed.includes(f.id) ? '✅' : '🧯'} ${f.name}`).join(' · ')}
+            🔥 INCENDIE {view.fire}s ! Éteindre : {curMap().fixPoints.filter((f) => f.kind === 'feu').map((f) => `${view.fixed.includes(f.id) ? '✅' : '🧯'} ${f.name}`).join(' · ')}
           </div>
         )}
       </div>
@@ -229,14 +228,14 @@ function MiniMap() {
   const me = view.players.find((p) => p.id === useStore.getState().myId);
   return (
     <div className="minimap-wrap" onPointerDown={() => useStore.setState({ showMap: false })}>
-      <svg className="minimap" viewBox={`-20 -20 ${MAP_W + 40} ${MAP_H + 40}`}>
-        {[...ROOMS, ...CORRIDORS].map((r, i) => (
+      <svg className="minimap" viewBox={`-20 -20 ${curMap().w + 40} ${curMap().h + 40}`}>
+        {[...curMap().rooms, ...curMap().corridors].map((r, i) => (
           <rect key={i} x={r.x} y={r.y} width={r.w} height={r.h} rx={8} fill="#e9dcc6" stroke="#5a3a82" strokeWidth={10} />
         ))}
-        {[...ROOMS, ...CORRIDORS].map((r, i) => (
+        {[...curMap().rooms, ...curMap().corridors].map((r, i) => (
           <rect key={`f${i}`} x={r.x} y={r.y} width={r.w} height={r.h} rx={8} fill="#e9dcc6" />
         ))}
-        {ROOMS.map((r) => (
+        {curMap().rooms.map((r) => (
           <text key={r.id} x={r.x + r.w / 2} y={r.y + r.h / 2} textAnchor="middle" fontSize={34} fontWeight={700} fill="#5a3a82">
             {r.name}
           </text>
@@ -244,10 +243,10 @@ function MiniMap() {
         {start.tasks
           .filter((id) => !view.me.done.includes(id))
           .map((id) => (
-            <circle key={id} cx={STATIONS[id].x} cy={STATIONS[id].y} r={22} fill="#ffd60a" stroke="#3b2458" strokeWidth={6} />
+            <circle key={id} cx={curMap().stations[id].x} cy={curMap().stations[id].y} r={22} fill="#ffd60a" stroke="#3b2458" strokeWidth={6} />
           ))}
         {(view.lights || view.fire > 0) &&
-          FIX_POINTS.filter((f) => (f.kind === 'lumiere' ? view.lights : view.fire > 0 && !view.fixed.includes(f.id))).map((f) => (
+          curMap().fixPoints.filter((f) => (f.kind === 'lumiere' ? view.lights : view.fire > 0 && !view.fixed.includes(f.id))).map((f) => (
             <circle key={f.id} cx={f.x} cy={f.y} r={30} fill="#ff3b3b" className="blink" />
           ))}
         {me && <circle cx={me.x} cy={me.y} r={26} fill={COLORS[pname(me.id)!.color].hex} stroke="#fff" strokeWidth={8} />}

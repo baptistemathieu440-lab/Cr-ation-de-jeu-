@@ -1,3 +1,4 @@
+import { MAPS, getMap } from '../../shared/map';
 import { useState } from 'react';
 import { COLORS, HATS, MIN_PLAYERS } from '../../shared/protocol';
 import { sfx } from '../audio';
@@ -74,6 +75,15 @@ export function LobbyScreen() {
             {host ? (
               <div className="settings">
                 <h4>Réglages (chef)</h4>
+                <div className="maps">
+                  {MAPS.map((m) => (
+                    <button key={m.id} className={'map-card' + (s.map === m.id ? ' on' : '')} onClick={() => net.settings({ map: m.id })}>
+                      <span className="map-emoji">{m.emoji}</span>
+                      <b>{m.name}</b>
+                      <small>{m.desc}</small>
+                    </button>
+                  ))}
+                </div>
                 <label>
                   Frites Masquées
                   <div className="seg">
@@ -107,7 +117,7 @@ export function LobbyScreen() {
               </div>
             ) : (
               <p className="muted small">
-                {s.impostors} Frite{s.impostors > 1 ? 's' : ''} Masquée{s.impostors > 1 ? 's' : ''} · recharge {s.killCooldown}s · {s.tasks} tâches
+                {getMap(s.map).emoji} <b>{getMap(s.map).name}</b> · {s.impostors} Frite{s.impostors > 1 ? 's' : ''} Masquée{s.impostors > 1 ? 's' : ''} · recharge {s.killCooldown}s · {s.tasks} tâches
               </p>
             )}
           </section>

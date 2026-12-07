@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import type { ChatMessage, EndResult, GameEvent, Hat, LobbyState, StartInfo, View } from '../shared/protocol';
+import { getMap } from '../shared/map';
 
 export type Screen = 'menu' | 'join' | 'lobby' | 'game' | 'aide';
 
@@ -100,3 +101,6 @@ type ViewListener = (v: View) => void;
 export const viewListeners = new Set<ViewListener>();
 /** commande de déplacement (clavier + joystick) lue par la scène */
 export const input = { jx: 0, jy: 0 };
+
+/** Carte de la partie en cours (fixe pendant toute la partie). */
+export const curMap = () => getMap(useStore.getState().start?.mapId ?? 'chateau');

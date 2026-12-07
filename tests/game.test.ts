@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { DT, Game, TIMES } from '../server/game';
-import { BELL, FIX_POINTS, Grid, STATIONS, VENTS, spawnPoint } from '../src/shared/map';
+import { Grid, MAPS, getMap, spawnPoint } from '../src/shared/map';
 import type { Settings } from '../src/shared/protocol';
 
-const mk = (n: number, seed = 7, settings: Settings = { impostors: 1, killCooldown: 25, tasks: 4 }) =>
+const mk = (n: number, seed = 7, settings: Settings = { map: 'chateau', impostors: 1, killCooldown: 25, tasks: 4 }) =>
   new Game(Array.from({ length: n }, (_, i) => ({ id: `p${i}`, name: `J${i}`, color: i, hat: 'toque' as const })), settings, seed);
 const run = (g: Game, s: number) => {
   for (let i = 0; i < s / DT; i++) g.step();
@@ -15,45 +15,65 @@ const put = (g: Game, id: string, x: number, y: number) => {
   p.y = y;
 };
 
-describe('carte', () => {
-  const grid = new Grid();
-  it('points de départ, postes, conduits et réparations sont accessibles', () => {
-    for (let n = 1; n <= 10; n++) for (let i = 0; i < n; i++) expect(grid.fits(spawnPoint(i, n).x, spawnPoint(i, n).y), `spawn ${i}/${n}`).toBe(true);
-    for (const s of STATIONS) expect(grid.fits(s.x, s.y), s.name).toBe(true);
-    for (const v of VENTS) expect(grid.fits(v.x, v.y), `conduit ${v.id}`).toBe(true);
-    for (const f of FIX_POINTS) expect(grid.fits(f.x, f.y), f.name).toBe(true);
-  });
-  it('on peut marcher de la cuisine à chaque poste (pas de pièce isolée)', () => {
-    // parcours en largeur sur la grille
-    const start = spawnPoint(0, 1);
-    const seen = new Uint8Array(grid.cols * grid.rows);
-    const q = [[Math.floor(start.x / 10), Math.floor(start.y / 10)]];
-    seen[q[0][1] * grid.cols + q[0][0]] = 1;
-    while (q.length) {
-      const [cx, cy] = q.pop()!;
-      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-        const nx = cx + dx, ny = cy + dy;
-        if (nx < 0 || ny < 0 || nx >= grid.cols || ny >= grid.rows || seen[ny * grid.cols + nx]) continue;
-        if (!grid.fits(nx * 10 + 5, ny * 10 + 5)) continue;
-        seen[ny * grid.cols + nx] = 1;
-        q.push([nx, ny]);
+for (const MAP of MAPS)
+  describe(`carte ${MAP.name}`, () => {
+    const grid = new Grid(MAP);
+    it('points de départ, postes, conduits, réparations et cloche sont accessibles', () => {
+      for (let n = 1; n <= 10; n++) for (let i = 0; i < n; i++) expect(grid.fits(spawnPoint(MAP, i, n).x, spawnPoint(MAP, i, n).y), `spawn ${i}/${n}`).toBe(true);
+      for (const s of MAP.stations) expect(grid.fits(s.x, s.y), s.name).toBe(true);
+      for (const v of MAP.vents) expect(grid.fits(v.x, v.y), `conduit ${v.id}`).toBe(true);
+      for (const f of MAP.fixPoints) expect(grid.fits(f.x, f.y), f.name).toBe(true);
+      expect(MAP.stations.map((s) => s.id)).toEqual(MAP.stations.map((_, i) => i));
+    });
+    it('tout est atteignable à pied depuis le départ (pas de pièce isolée)', () => {
+      const start = spawnPoint(MAP, 0, 1);
+      const seen = new Uint8Array(grid.cols * grid.rows);
+      const q = [[Math.floor(start.x / 10), Math.floor(start.y / 10)]];
+      seen[q[0][1] * grid.cols + q[0][0]] = 1;
+      while (q.length) {
+        const [cx, cy] = q.pop()!;
+        for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const nx = cx + dx, ny = cy + dy;
+          if (nx < 0 || ny < 0 || nx >= grid.cols || ny >= grid.rows || seen[ny * grid.cols + nx]) continue;
+          if (!grid.fits(nx * 10 + 5, ny * 10 + 5)) continue;
+          seen[ny * grid.cols + nx] = 1;
+          q.push([nx, ny]);
+        }
       }
-    }
-    for (const s of STATIONS) expect(seen[Math.floor(s.y / 10) * grid.cols + Math.floor(s.x / 10)], s.name).toBe(1);
+      const reach = (p: { x: number; y: number }) => seen[Math.floor(p.y / 10) * grid.cols + Math.floor(p.x / 10)];
+      for (const s of MAP.stations) expect(reach(s), s.name).toBe(1);
+      for (const v of MAP.vents) expect(reach(v), `conduit ${v.id}`).toBe(1);
+      for (const f of MAP.fixPoints) expect(reach(f), f.name).toBe(1);
+      // la cloche est utilisable depuis au moins une case praticable
+      let bellOk = false;
+      for (let a = 0; a < 16; a++) {
+        const x = MAP.bell.x + Math.cos((a / 16) * Math.PI * 2) * 110, y = MAP.bell.y + Math.sin((a / 16) * Math.PI * 2) * 110;
+        if (grid.fits(x, y) && reach({ x, y })) bellOk = true;
+      }
+      expect(bellOk).toBe(true);
+      // chaque pièce a au moins un endroit atteignable
+      for (const r of MAP.rooms) expect(reach({ x: r.x + r.w / 2, y: r.y + r.h - 30 }) || reach({ x: r.x + r.w / 2, y: r.y + 40 }), r.name).toBe(1);
+    });
   });
+
+describe('murs', () => {
   it('les murs bloquent', () => {
-    const r = grid.move(1010, 500, 0, -400); // vers le nord : couloir du trône, pas de mur traversé
+    const grid = new Grid(getMap('chateau'));
+    const r = grid.move(1010, 500, 0, -400);
     expect(grid.fits(r.x, r.y)).toBe(true);
-    const w = grid.move(820, 470, -300, 0); // mur ouest de la cuisine (au-dessus du couloir)
+    const w = grid.move(820, 470, -300, 0);
     expect(w.x).toBeGreaterThan(800);
   });
 });
+
+const M = getMap('chateau');
+const { stations: STATIONS, vents: VENTS, fixPoints: FIX_POINTS, bell: BELL } = M;
 
 describe('règles', () => {
   it('distribue les rôles', () => {
     const g = mk(6);
     expect(g.players.filter((p) => p.role === 'frite')).toHaveLength(1);
-    const g2 = mk(8, 3, { impostors: 2, killCooldown: 25, tasks: 4 });
+    const g2 = mk(8, 3, { map: 'chateau', impostors: 2, killCooldown: 25, tasks: 4 });
     expect(g2.players.filter((p) => p.role === 'frite')).toHaveLength(2);
     const t = mk(1);
     expect(t.training).toBe(true);
@@ -190,6 +210,22 @@ describe('règles', () => {
     const g = mk(4);
     const f = g.players.find((p) => p.role === 'frite')!;
     g.removePlayer(f.id);
+    expect(g.result?.winner).toBe('patate');
+  });
+});
+
+describe('deuxième carte', () => {
+  it('une partie sur le Bateau-Raclette utilise ses propres postes', () => {
+    const g = mk(4, 5, { map: 'bateau', impostors: 1, killCooldown: 25, tasks: 4 });
+    expect(g.startInfo('p0').mapId).toBe('bateau');
+    const B = getMap('bateau');
+    const crew = g.players.filter((p) => p.role === 'patate');
+    for (const p of crew)
+      for (const sid of p.tasks) {
+        const s = B.stations[sid];
+        put(g, p.id, s.x, s.y);
+        g.act(p.id, { t: 'task', station: sid });
+      }
     expect(g.result?.winner).toBe('patate');
   });
 });
