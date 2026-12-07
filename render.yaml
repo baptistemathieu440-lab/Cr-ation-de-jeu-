@@ -1,0 +1,12 @@
+# Déploiement « tout-en-un » sur Render : le serveur Node sert aussi le jeu (dist/).
+services:
+  - type: web
+    name: crisis-command
+    runtime: node
+    plan: free
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
