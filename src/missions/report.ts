@@ -108,7 +108,9 @@ export function buildReport(sim: Simulation): MissionReport {
 
   // récompenses
   const mult = { S: 1.5, A: 1.25, B: 1, C: 0.8, D: 0.5, E: 0.2 }[grade];
-  let xp = Math.round(sim.mission.reward.xp * mult);
+  // l’expérience acquise est proportionnelle au temps réellement passé sur le terrain
+  const played = clamp(sim.time / sim.mission.durationSec, 0, 1);
+  let xp = Math.round(sim.mission.reward.xp * mult * (ended.success ? 1 : played));
   let budgetDelta = ended.success ? Math.round(sim.mission.reward.budget * Math.min(1.2, mult)) : 0;
   budgetDelta -= Math.round(overspend);
   let repDelta = Math.round((score - 60) / 4);
@@ -215,7 +217,7 @@ export function applyReport(profile: Profile, report: MissionReport, sim: Simula
     rec.condition = Math.round(v.condition * 10) / 10;
     rec.odometer = Math.round(rec.odometer + (v.odometer - rec.odometer));
   }
-  p.stock.grenades = sim.director.gasStock;
+  if (sim.mission.constraints.gasAllowed) p.stock.grenades = sim.director.gasStock;
   p.history.push(report);
   if (p.history.length > 40) p.history.shift();
   const newRank = rankForXp(p.xp);

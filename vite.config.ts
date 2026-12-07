@@ -9,7 +9,11 @@ export default defineConfig({
     chunkSizeWarningLimit: 1500,
     rollupOptions: {
       output: {
-        manualChunks: { three: ['three'], react: ['react', 'react-dom', 'zustand'] },
+        manualChunks(id: string) {
+          if (id.includes('node_modules/three')) return 'three';
+          if (id.includes('node_modules/react') || id.includes('node_modules/zustand') || id.includes('node_modules/scheduler')) return 'react';
+          return undefined;
+        },
       },
     },
   },
